@@ -32,11 +32,11 @@ public partial class App : Application
         ThemeService.Apply(prefs.Theme);
         Loc.SetLanguage(prefs.Language);
 
-        // Branchement principal sur Guardian.Service via IPC Named Pipes authentifié (Guardian.Service.Ipc.v1),
-        // avec repli local pour les modules pas encore exposés via IPC.
-        // La quarantaine réelle (Guardian.Quarantine) se place au-dessus, en attendant sa commande IPC.
-        IGuardianClient client = new QuarantineGuardianClient(
-            new IpcGuardianClient(new ScannerGuardianClient(new DemoGuardianClient())));
+        // Branchement principal sur Guardian.Service via IPC Named Pipes authentifié (Guardian.Service.Ipc.v1) :
+        // scan, menaces persistées, quarantaine chiffrée, posture Windows, télémétrie et assistant IA local,
+        // avec repli local uniquement pour les modules pas encore exposés via IPC.
+        IGuardianClient client = new IpcGuardianClient(
+            new ScannerGuardianClient(new DemoGuardianClient()));
 
         var window = new MainWindow { DataContext = new MainViewModel(client) };
         MainWindow = window;

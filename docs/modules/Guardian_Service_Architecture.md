@@ -75,9 +75,13 @@ Ce document décrit l'architecture interne du service résident `Guardian.Servic
   - Durcissement préalable du dossier cible (`%ProgramData%\Guardian\quarantine`, `DataDirectoryOverride\quarantine` ou `QuarantineDirectoryOverride`) par `WindowsAclInspector.ApplyRestrictiveDirectoryAcl` avant instanciation de `FileQuarantineService`.
   - Purge automatique périodique selon `QuarantineRetentionDays` (30 jours par défaut, validé entre 1 et 3650 jours) avec journalisation d'audit et publication santé sous `Guardian.Quarantine`.
   - Politique stricte sur IPC : `RestoreQuarantineItem` et `DeleteQuarantineItem` exigent `clientContext.IsAdministrator == true` lorsque `RequireAdminForQuarantineRestoreAndDelete = true` (activé par défaut), et `QuarantineFile` / `RestoreQuarantineItem` refusent les chemins système critiques (`Windows`, `System32`, Windows Defender, racine disque, dossier exécutable Guardian et dossier de quarantaine lui-même).
+  - Synchronisation automatique avec `Guardian.Data` (`IThreatRepository`) : `QuarantineFile` passe la menace à `ThreatStatus.Quarantined`, `RestoreQuarantineItem` à `Restored` et `DeleteQuarantineItem` à `Resolved`.
 - **Sous-système IA (`GuardianAiHostWorker`) :**
   - Enregistrement DI de `IAiSecurityGuard`, `IAnomalyDetector` (`IsolationForestAnomalyDetector`), `IThreatClassifier`, `IModelRegistry`, `ILocalAiAssistant` (`LocalAssistantService`) et `AiHealthService`.
-  - `GuardianAiHostWorker` exécute périodiquement `AiHealthService.CheckHealthAsync` et expose l'état réel sous `Guardian.AI` au service de santé et au watchdog.
+  - `GuardianAiHostWorker` exécute périodiquement `AiHealthService.CheckHealthAsync` et expose l'état réel sous `Guardian.AI` au service de santé et au watchdog. `AskAssistant` alimente l'assistant avec les derniers événements système ainsi que les menaces récentes persistées.
+- **Sandbox (`Guardian.Sandbox`) & interface desktop (`Guardian.Desktop`) :**
+  - Enregistrement DI de `IHyperVDetector` (`RegistryHyperVDetector`) et `ISandboxOrchestrator` (`UnavailableSandboxOrchestrator`) dans `Guardian.Service`.
+  - `Guardian.Desktop` (`IpcGuardianClient` dans `App.xaml.cs`) consomme directement les commandes IPC `ListQuarantine`, `QuarantineFile`, `RestoreQuarantineItem`, `DeleteQuarantineItem`, `GetThreats` et `AskAssistant` sans contournement disque local (`QuarantineGuardianClient` retiré de la chaîne active).
 - **Commandes IPC typées (`IpcCommandType`, 1 à 21) & client (`NamedPipeIpcClient`) :**
   - Santé & environnement : `Ping (1)`, `GetHealth (2)`, `GetComponentHealth (3)`, `GetWatchdogStatus (4)`, `GetSecurityPosture (5)`, `GetProcesses (6)`, `GetServices (7)`, `GetStartupEntries (8)`, `RequestSelfIntegrityCheck (9)`.
   - Analyse & surveillance : `StartScan (10)`, `GetScanStatus (11)`, `CancelScan (12)`, `GetRecentSystemEvents (13)`, `RunMemoryAnalysis (14)`.

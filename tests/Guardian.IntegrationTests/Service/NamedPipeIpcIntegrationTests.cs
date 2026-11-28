@@ -6,6 +6,7 @@ using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Data;
 using Guardian.Contracts.Ipc;
+using Guardian.Contracts.Sandbox;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.Signatures;
 using Guardian.Service.Configuration;
@@ -57,6 +58,10 @@ public class NamedPipeIpcIntegrationTests
 
             try
             {
+                var sandboxOrchestrator = host.Services.GetRequiredService<ISandboxOrchestrator>();
+                var sandboxAvailability = await sandboxOrchestrator.GetAvailabilityAsync();
+                Assert.False(string.IsNullOrWhiteSpace(sandboxAvailability.Message));
+
                 var client = new NamedPipeIpcClient(pipeName, timeout: TimeSpan.FromSeconds(5));
 
                 var ping = await client.PingAsync();
@@ -224,6 +229,10 @@ public class NamedPipeIpcIntegrationTests
 
             try
             {
+                var sandboxOrchestrator = host.Services.GetRequiredService<ISandboxOrchestrator>();
+                var sandboxAvailability = await sandboxOrchestrator.GetAvailabilityAsync();
+                Assert.False(string.IsNullOrWhiteSpace(sandboxAvailability.Message));
+
                 var client = new NamedPipeIpcClient(pipeName, timeout: TimeSpan.FromSeconds(5));
 
                 var (startResp, _) = await client.StartScanAsync(ScanScope.Custom, scanDir);
@@ -270,6 +279,11 @@ public class NamedPipeIpcIntegrationTests
                 Assert.NotNull(qItem);
                 Assert.False(File.Exists(canaryPath));
 
+                var threatsAfterQuarantine = await client.GetThreatsAsync();
+                Assert.NotNull(threatsAfterQuarantine);
+                Assert.Contains(threatsAfterQuarantine.Items, t =>
+                    t.DisplayName == "Canary.Integration.Test" && t.Status == ThreatStatus.Quarantined);
+
                 var listed = await client.ListQuarantineAsync();
                 Assert.NotNull(listed);
                 Assert.Contains(listed, x => x.Id == qItem.Id);
@@ -279,6 +293,11 @@ public class NamedPipeIpcIntegrationTests
                 Assert.Equal(canaryPath, restoredPath);
                 Assert.True(File.Exists(canaryPath));
 
+                var threatsAfterRestore = await client.GetThreatsAsync();
+                Assert.NotNull(threatsAfterRestore);
+                Assert.Contains(threatsAfterRestore.Items, t =>
+                    t.DisplayName == "Canary.Integration.Test" && t.Status == ThreatStatus.Restored);
+
                 var (qResp2, qItem2) = await client.QuarantineFileAsync(canaryPath, "Re-quarantine before delete");
                 Assert.True(qResp2.Success);
                 Assert.NotNull(qItem2);
@@ -287,10 +306,16 @@ public class NamedPipeIpcIntegrationTests
                 Assert.True(delResp.Success);
                 Assert.True(deleted);
 
+                var threatsAfterDelete = await client.GetThreatsAsync();
+                Assert.NotNull(threatsAfterDelete);
+                Assert.Contains(threatsAfterDelete.Items, t =>
+                    t.DisplayName == "Canary.Integration.Test" && t.Status == ThreatStatus.Resolved);
+
                 var (aiResp, answer) = await client.AskAssistantAsync("Résume l'état des détections");
                 Assert.True(aiResp.Success);
                 Assert.NotNull(answer);
                 Assert.False(string.IsNullOrWhiteSpace(answer.ResponseText));
+                Assert.Contains(answer.EvidenceItems, e => e.Contains("signaux récents analysés", StringComparison.OrdinalIgnoreCase));
 
                 var audits = await client.GetAuditEventsAsync();
                 Assert.NotNull(audits);

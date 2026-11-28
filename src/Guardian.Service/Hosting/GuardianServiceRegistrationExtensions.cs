@@ -10,9 +10,11 @@ using Guardian.Contracts.Health;
 using Guardian.Contracts.Heuristics;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Quarantine;
+using Guardian.Contracts.Sandbox;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.Signatures;
 using Guardian.Quarantine;
+using Guardian.Sandbox;
 using Guardian.Scanner;
 using Guardian.Scanner.Heuristics;
 using Guardian.Service.AI;
@@ -141,6 +143,9 @@ public static class GuardianServiceRegistrationExtensions
         services.TryAddSingleton<IModelRegistry>(sp => new ModelRegistry(sp.GetRequiredService<IThreatClassifier>()));
         services.TryAddSingleton<ILocalAiAssistant>(sp => new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
         services.TryAddSingleton<AiHealthService>();
+
+        services.TryAddSingleton<IHyperVDetector, RegistryHyperVDetector>();
+        services.TryAddSingleton<ISandboxOrchestrator, UnavailableSandboxOrchestrator>();
 
         services.AddSingleton<IpcReplayGuard>();
         services.AddSingleton<IIpcRequestDispatcher, IpcRequestDispatcher>();

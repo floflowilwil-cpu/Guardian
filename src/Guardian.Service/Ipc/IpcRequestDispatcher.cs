@@ -432,6 +432,11 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                         },
                         cancellationToken).ConfigureAwait(false);
 
+                    await UpdateThreatStatusByFilePathSafeAsync(
+                        item.OriginalPath,
+                        ThreatStatus.Quarantined,
+                        cancellationToken).ConfigureAwait(false);
+
                     await AppendAuditSafeAsync(
                         new AuditEventDto(
                             EventId: Guid.NewGuid(),
@@ -488,6 +493,11 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                 {
                     var restoredPath = await _quarantineService.RestoreAsync(payload.ItemId, normalizedDestination, cancellationToken).ConfigureAwait(false);
 
+                    await UpdateThreatStatusByFilePathSafeAsync(
+                        restoredPath,
+                        ThreatStatus.Restored,
+                        cancellationToken).ConfigureAwait(false);
+
                     await AppendAuditSafeAsync(
                         new AuditEventDto(
                             EventId: Guid.NewGuid(),
@@ -524,7 +534,19 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
 
                 try
                 {
+                    string? originalPath = null;
+                    if (_threatRepository is not null)
+                    {
+                        var existingItems = await _quarantineService.ListAsync(cancellationToken).ConfigureAwait(false);
+                        originalPath = existingItems.FirstOrDefault(i => i.Id == payload.ItemId)?.OriginalPath;
+                    }
+
                     await _quarantineService.DeleteAsync(payload.ItemId, cancellationToken).ConfigureAwait(false);
+
+                    await UpdateThreatStatusByFilePathSafeAsync(
+                        originalPath,
+                        ThreatStatus.Resolved,
+                        cancellationToken).ConfigureAwait(false);
 
                     await AppendAuditSafeAsync(
                         new AuditEventDto(
@@ -564,8 +586,38 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                 IReadOnlyList<SecuritySignal> signals = [];
                 if (payload.IncludeRecentSignals)
                 {
+                    var signalList = new List<SecuritySignal>();
                     var recentEvents = await _behaviorMonitor.GetRecentEventsAsync(20, cancellationToken).ConfigureAwait(false);
-                    signals = recentEvents.Select(MapToSecuritySignal).ToArray();
+                    signalList.AddRange(recentEvents.Select(MapToSecuritySignal));
+
+                    if (_threatRepository is not null)
+                    {
+                        try
+                        {
+                            var recentThreats = await _threatRepository
+                                .QueryAsync(new ThreatQuery(Take: 5), cancellationToken)
+                                .ConfigureAwait(false);
+                            foreach (var threat in recentThreats.Items)
+                            {
+                                signalList.Add(new SecuritySignal
+                                {
+                                    SignalId = threat.ThreatId.ToString("N"),
+                                    Source = SignalSource.File,
+                                    Severity = threat.Verdict == ThreatVerdict.Malicious ? SignalSeverity.High : SignalSeverity.Medium,
+                                    Category = $"Threat:{threat.Status}",
+                                    EntityId = threat.FilePath ?? threat.DisplayName,
+                                    Description = $"Menace '{threat.DisplayName}' ({threat.Status}) détectée sur '{threat.FilePath ?? "inconnu"}' (score {threat.RiskScore}/100).",
+                                    TimestampUtc = threat.DetectedAtUtc.UtcDateTime
+                                });
+                            }
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            _logger.LogWarning(ex, "Failed to include persisted threats in assistant signal context.");
+                        }
+                    }
+
+                    signals = signalList;
                 }
 
                 var answer = await _localAssistant.AskAssistantAsync(
@@ -671,6 +723,49 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
         _privilegeInspector is not null
             ? QuarantineDirectoryResolver.ResolvePath(_privilegeInspector, _options.Value)
             : _options.Value.QuarantineDirectoryOverride;
+
+    private async Task UpdateThreatStatusByFilePathSafeAsync(
+        string? filePath,
+        ThreatStatus newStatus,
+        CancellationToken cancellationToken)
+    {
+        if (_threatRepository is null || string.IsNullOrWhiteSpace(filePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var normalizedTarget = Path.GetFullPath(filePath);
+            var page = await _threatRepository.QueryAsync(new ThreatQuery(Take: 200), cancellationToken).ConfigureAwait(false);
+            foreach (var threat in page.Items)
+            {
+                if (string.IsNullOrWhiteSpace(threat.FilePath) || threat.Status == newStatus)
+                {
+                    continue;
+                }
+
+                string normalizedEntry;
+                try
+                {
+                    normalizedEntry = Path.GetFullPath(threat.FilePath);
+                }
+                catch
+                {
+                    normalizedEntry = threat.FilePath;
+                }
+
+                if (string.Equals(normalizedEntry, normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _threatRepository.UpdateStatusAsync(threat.ThreatId, newStatus, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Failed to synchronize ThreatRepository status to {Status}.", newStatus);
+        }
+    }
 
     private async Task AppendAuditSafeAsync(AuditEventDto auditEvent, CancellationToken cancellationToken)
     {

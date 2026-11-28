@@ -69,4 +69,9 @@ public sealed class SystemMonitorOptions
     /// Délai de déduplication des signaux mémoire identiques pour un même processus en minutes.
     /// </summary>
     public int MemoryAlertCooldownMinutes { get; set; } = 5;
+
+    /// <summary>
+    /// Active la session temps réel ETW native Windows (nécessite une élévation administrateur ou LocalSystem, sinon basculement automatique).
+    /// </summary>
+    public bool EnableEtwSession { get; set; } = true;
 }

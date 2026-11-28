@@ -33,3 +33,8 @@ public sealed record FileScanResult
 
     public DateTime ScannedAtUtc { get; init; } = DateTime.UtcNow;
 }
+
+
+
+
+

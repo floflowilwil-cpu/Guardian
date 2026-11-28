@@ -62,4 +62,17 @@ public class GuardianServiceOptionsValidatorTests
 
         Assert.True(result.Failed);
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3651)]
+    public void Validate_InvalidQuarantineRetentionDays_ShouldFail(int days)
+    {
+        var options = new GuardianServiceOptions { QuarantineRetentionDays = days };
+
+        var result = _validator.Validate(name: null, options);
+
+        Assert.True(result.Failed);
+        Assert.Contains(result.Failures, f => f.Contains("QuarantineRetentionDays", StringComparison.Ordinal));
+    }
 }

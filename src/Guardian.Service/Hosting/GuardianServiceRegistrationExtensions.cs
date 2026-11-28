@@ -123,22 +123,14 @@ public static class GuardianServiceRegistrationExtensions
             var opts = sp.GetRequiredService<IOptions<GuardianServiceOptions>>().Value;
             var inspector = sp.GetRequiredService<IWindowsPrivilegeInspector>();
             var aclInspector = sp.GetRequiredService<IWindowsAclInspector>();
-            var root = QuarantineDirectoryResolver.ResolvePath(inspector, opts);
-            QuarantineDirectoryResolver.EnsureHardenedDirectory(root, aclInspector);
-            return new FileQuarantineJournal(Path.Combine(root, "quarantine-journal.log"));
+            return new LazyFileQuarantineJournal(() =>
+            {
+                var root = QuarantineDirectoryResolver.ResolvePath(inspector, opts);
+                QuarantineDirectoryResolver.EnsureHardenedDirectory(root, aclInspector);
+                return Path.Combine(root, "quarantine-journal.log");
+            });
         });
-        services.TryAddSingleton<IQuarantineService>(sp =>
-        {
-            var opts = sp.GetRequiredService<IOptions<GuardianServiceOptions>>().Value;
-            var inspector = sp.GetRequiredService<IWindowsPrivilegeInspector>();
-            var aclInspector = sp.GetRequiredService<IWindowsAclInspector>();
-            var root = QuarantineDirectoryResolver.ResolvePath(inspector, opts);
-            QuarantineDirectoryResolver.EnsureHardenedDirectory(root, aclInspector);
-            return new FileQuarantineService(
-                root,
-                sp.GetRequiredService<IKeyProtector>(),
-                sp.GetRequiredService<IQuarantineJournal>());
-        });
+        services.TryAddSingleton<IQuarantineService, ResilientQuarantineService>();
 
         services.TryAddSingleton<IAiSecurityGuard, AiSecurityGuard>();
         services.TryAddSingleton<IsolationForestAnomalyDetector>();

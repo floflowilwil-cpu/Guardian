@@ -209,11 +209,26 @@ public sealed class GuardianQuarantineHostWorker : BackgroundService, IMonitored
                 _aclInspector,
                 _logger);
 
-            _aclRestrictive = isRestrictive;
-            _reasons = reasons;
-            _isHealthy = !OperatingSystem.IsWindows() || isRestrictive;
+            var storeReady = true;
+            var combinedReasons = reasons.ToList();
+            if (_quarantineService is ResilientQuarantineService resilient &&
+                !resilient.TryInitialize(out var initReason))
+            {
+                storeReady = false;
+                if (!string.IsNullOrWhiteSpace(initReason))
+                {
+                    combinedReasons.Add(initReason);
+                }
+            }
 
-            await PurgeExpiredItemsAsync(cancellationToken).ConfigureAwait(false);
+            _aclRestrictive = isRestrictive && storeReady;
+            _reasons = combinedReasons;
+            _isHealthy = storeReady && (!OperatingSystem.IsWindows() || isRestrictive);
+
+            if (storeReady)
+            {
+                await PurgeExpiredItemsAsync(cancellationToken).ConfigureAwait(false);
+            }
 
             var now = _timeProvider.GetUtcNow();
             _lastRetentionSweepUtc = now;
@@ -222,8 +237,9 @@ public sealed class GuardianQuarantineHostWorker : BackgroundService, IMonitored
             await PublishHealthAsync(now, isStopping: false, cancellationToken).ConfigureAwait(false);
 
             _logger.LogInformation(
-                "Guardian Quarantine initialized at '{Directory}' (RestrictiveAcl={Restrictive}, RetentionDays={RetentionDays}).",
+                "Guardian Quarantine initialized at '{Directory}' (StoreReady={StoreReady}, RestrictiveAcl={Restrictive}, RetentionDays={RetentionDays}).",
                 quarantinePath,
+                storeReady,
                 _aclRestrictive,
                 _options.Value.QuarantineRetentionDays);
         }

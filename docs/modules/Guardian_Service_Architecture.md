@@ -25,7 +25,7 @@ Ce document décrit l'architecture interne du service résident `Guardian.Servic
 - Implémente `IGuardianHealthService` (`src/Guardian.Service/Health/GuardianHealthService.cs`).
 - Expose exclusivement les cinq états de la spécification : `Unknown`, `Healthy`, `Degraded`, `Stopped`, `OutOfDate`.
 - **Garantie d'honnêteté :**
-  - Si un composant requis (`Guardian.Service.Host`, `Guardian.Service.Watchdog`, `Guardian.Service.SelfIntegrity`, `Guardian.Service.Ipc`) est absent, arrêté ou dégradé, l'état global passe immédiatement à `Degraded` (ou `Stopped` si l'hôte est arrêté).
+  - Si un composant requis (`Guardian.Service.Host`, `Guardian.Service.Watchdog`, `Guardian.Service.SelfIntegrity`, `Guardian.SystemMonitor`, `Guardian.Service.Ipc`, `Guardian.AI`, `Guardian.Quarantine`) est absent, arrêté ou dégradé, l'état global passe immédiatement à `Degraded` (ou `Stopped` si l'hôte est arrêté).
   - Si le dernier heartbeat d'un composant dépasse `HeartbeatStaleThresholdSeconds` (20 s par défaut), il est automatiquement reclassé en `Degraded` avec la raison exacte dans `DegradedReasons`.
 
 ---
@@ -63,4 +63,22 @@ Ce document décrit l'architecture interne du service résident `Guardian.Servic
 ## 6. Orchestration des scans et coexistence Windows
 
 - `ScanExecutionCoordinator` héberge `IScanOrchestrator` (`Guardian.Scanner` + `InMemorySignatureProvider` + `HeuristicAnalyzer`) et expose `StartScan` (`Quick`, `Full` sur tous les disques fixes, `Custom`), `GetScanStatus` et `CancelScan` via IPC.
+- Lorsqu'ils sont enregistrés par `AddGuardianDataStorage()`, `ScanExecutionCoordinator` persiste les détections dans `IThreatRepository` et l'audit du scan dans `IEventRepository` ; `SystemMonitorHostWorker` persiste quant à lui les événements système de gravité `Medium` ou supérieure.
 - **Coexistence Windows :** `Guardian.Service` observe la posture native (Defender, pare-feu, UAC, Secure Boot, TPM, VBS, Credential Guard, LSASS) en lecture seule via `IWindowsSecurityPostureReader` et ne désactive jamais Microsoft Defender ni aucune défense Windows.
+
+---
+
+## 7. Intégration de la quarantaine (`Guardian.Quarantine`), de l'IA (`Guardian.AI`) et commandes IPC étendues
+
+- **Quarantaine chiffrée (`GuardianQuarantineHostWorker` & `QuarantineDirectoryResolver`) :**
+  - Enregistrement DI de `IKeyProtector` (`PlatformSafeKeyProtector` → `DpapiKeyProtector` sous Windows), `IQuarantineJournal` (`FileQuarantineJournal`) et `IQuarantineService` (`FileQuarantineService`).
+  - Durcissement préalable du dossier cible (`%ProgramData%\Guardian\quarantine`, `DataDirectoryOverride\quarantine` ou `QuarantineDirectoryOverride`) par `WindowsAclInspector.ApplyRestrictiveDirectoryAcl` avant instanciation de `FileQuarantineService`.
+  - Purge automatique périodique selon `QuarantineRetentionDays` (30 jours par défaut, validé entre 1 et 3650 jours) avec journalisation d'audit et publication santé sous `Guardian.Quarantine`.
+  - Politique stricte sur IPC : `RestoreQuarantineItem` et `DeleteQuarantineItem` exigent `clientContext.IsAdministrator == true` lorsque `RequireAdminForQuarantineRestoreAndDelete = true` (activé par défaut), et `QuarantineFile` / `RestoreQuarantineItem` refusent les chemins système critiques (`Windows`, `System32`, Windows Defender, racine disque, dossier exécutable Guardian et dossier de quarantaine lui-même).
+- **Sous-système IA (`GuardianAiHostWorker`) :**
+  - Enregistrement DI de `IAiSecurityGuard`, `IAnomalyDetector` (`IsolationForestAnomalyDetector`), `IThreatClassifier`, `IModelRegistry`, `ILocalAiAssistant` (`LocalAssistantService`) et `AiHealthService`.
+  - `GuardianAiHostWorker` exécute périodiquement `AiHealthService.CheckHealthAsync` et expose l'état réel sous `Guardian.AI` au service de santé et au watchdog.
+- **Commandes IPC typées (`IpcCommandType`, 1 à 21) & client (`NamedPipeIpcClient`) :**
+  - Santé & environnement : `Ping (1)`, `GetHealth (2)`, `GetComponentHealth (3)`, `GetWatchdogStatus (4)`, `GetSecurityPosture (5)`, `GetProcesses (6)`, `GetServices (7)`, `GetStartupEntries (8)`, `RequestSelfIntegrityCheck (9)`.
+  - Analyse & surveillance : `StartScan (10)`, `GetScanStatus (11)`, `CancelScan (12)`, `GetRecentSystemEvents (13)`, `RunMemoryAnalysis (14)`.
+  - Quarantaine, IA & données : `ListQuarantine (15)`, `QuarantineFile (16)`, `RestoreQuarantineItem (17)`, `DeleteQuarantineItem (18)`, `AskAssistant (19)`, `GetThreats (20)`, `GetAuditEvents (21)`.

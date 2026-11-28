@@ -38,12 +38,16 @@ Ce document décrit l'architecture du module `Guardian.SystemMonitor`, ses capte
 
 ---
 
-## 4. Transparence ETW vs repli Win32 (`WindowsEtwCapabilityProbe`)
+## 4. Collecte ETW temps réel et repli Win32 (`WindowsEtwSessionSensor` & `WindowsEtwCapabilityProbe`)
 
-- `WindowsEtwCapabilityProbe` évalue l'OS et les privilèges effectifs :
-  - Sous Windows non élevé : expose `FeatureAvailabilityStatus.RequiresElevation` (les traces noyau/ETW complètes nécessitent un privilège Administrateur ou `LocalSystem` et `Microsoft-Windows-Threat-Intelligence` reste réservé PPL/ELAM) et bascule de façon transparente vers les capteurs différentiels Win32 + `FileSystemWatcher`.
-  - Sous Windows élevé (`LocalSystem` en service) : expose `FeatureAvailabilityStatus.Available` pour les fournisseurs ETW user-mode standards en complément des capteurs Win32.
+- **`WindowsEtwCapabilityProbe`** évalue l'OS et les privilèges effectifs :
+  - Sous Windows non élevé : expose `FeatureAvailabilityStatus.RequiresElevation` (les sessions ETW noyau nécessitent un privilège Administrateur ou `LocalSystem`, et `Microsoft-Windows-Threat-Intelligence` reste réservé PPL/ELAM) et bascule de façon transparente vers les capteurs différentiels Win32 + `FileSystemWatcher`.
+  - Sous Windows élevé (`LocalSystem` en service ou session Administrateur) : expose `FeatureAvailabilityStatus.Available`.
   - Hors Windows : expose `FeatureAvailabilityStatus.Unavailable`.
+- **`IWindowsEtwSessionSensor` / `WindowsEtwSessionSensor`** (`src/Guardian.SystemMonitor/Sensors/WindowsEtwSessionSensor.cs`) :
+  - Lorsque `SystemMonitorOptions.EnableEtwSession = true` et que l'élévation Windows est présente, ouvre une session de trace temps réel `Guardian.ProcessMonitor.Session` via les APIs natives `advapi32.dll` (`StartTraceW`, `EnableTraceEx2`, `OpenTraceW`, `ProcessTrace`, `CloseTrace`, `ControlTraceW`) sur le fournisseur `Microsoft-Windows-Kernel-Process` (`{22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716}`, mot-clé `WINEVENT_KEYWORD_PROCESS = 0x10` uniquement).
+  - Les événements `ProcessStart` collectés sont classifiés avec la même logique que `ProcessActivityTracker` et publiés dans `BoundedSystemEventStore` avec `Source = "Guardian.SystemMonitor.ETW"`.
+  - Sans élévation (`StandardUser` ou erreur `ERROR_ACCESS_DENIED`), aucun échec bloquant n'est levé : le capteur signale `RequiresElevation` et les capteurs différentiels Win32 continuent de fonctionner normalement.
 
 ---
 
@@ -57,7 +61,7 @@ Ce document décrit l'architecture du module `Guardian.SystemMonitor`, ses capte
 
 ## 6. Intégration dans `Guardian.Service` et IPC
 
-- `SystemMonitorHostWorker` démarre et arrête `SystemMonitorService` avec l'hôte Windows Service, émet des heartbeats vers `IGuardianHealthService` sous l'identifiant canonique `Guardian.SystemMonitor`, et implémente `IMonitoredComponent` pour le redémarrage borné par `GuardianWatchdogService`.
+- `SystemMonitorHostWorker` démarre et arrête `SystemMonitorService` avec l'hôte Windows Service, émet des heartbeats vers `IGuardianHealthService` sous l'identifiant canonique `Guardian.SystemMonitor`, implémente `IMonitoredComponent` pour le redémarrage borné par `GuardianWatchdogService`, et persiste les événements de gravité `Medium` ou supérieure dans `IEventRepository` lorsque `Guardian.Data` est enregistré.
 - Nouvelles commandes IPC authentifiées sur `NamedPipeIpcServer` (`IpcCommandType`) :
   - `GetRecentSystemEvents` : retourne les événements comportementaux récents (bornés à 100 max) ;
   - `RunMemoryAnalysis` : déclenche l'inspection défensive d'un PID cible ou des processus accessibles (troncature contrôlée sous `IpcMaxMessageBytes`).

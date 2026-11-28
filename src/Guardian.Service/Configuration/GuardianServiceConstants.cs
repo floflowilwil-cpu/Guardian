@@ -49,4 +49,9 @@ public static class GuardianServiceConstants
     /// Nom canonique du sous-système d'intelligence artificielle hébergé par le service.
     /// </summary>
     public const string AiComponentName = "Guardian.AI";
+
+    /// <summary>
+    /// Nom canonique du composant de quarantaine chiffrée hébergé par le service.
+    /// </summary>
+    public const string QuarantineComponentName = "Guardian.Quarantine";
 }

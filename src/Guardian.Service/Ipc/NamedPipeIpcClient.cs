@@ -1,8 +1,12 @@
 using System.IO.Pipes;
 using System.Text.Json;
+using Guardian.Contracts.AI.Models;
+using Guardian.Contracts.Common;
+using Guardian.Contracts.Data;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Memory;
+using Guardian.Contracts.Quarantine;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.System;
 
@@ -155,6 +159,123 @@ public sealed class NamedPipeIpcClient
         var payloadJson = processId is > 0 ? JsonSerializer.Serialize(processId.Value, JsonOptions) : null;
         var response = await SendCommandAsync(IpcCommandType.RunMemoryAnalysis, payloadJson, cancellationToken).ConfigureAwait(false);
         return DeserializePayload<IReadOnlyList<MemoryAnalysisReportDto>>(response);
+    }
+
+    /// <summary>
+    /// Liste les éléments actuellement placés dans la quarantaine chiffrée du service.
+    /// </summary>
+    /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <returns>Liste des éléments en quarantaine ou <see langword="null"/> en cas d'échec.</returns>
+    public async Task<IReadOnlyList<QuarantineItem>?> ListQuarantineAsync(CancellationToken cancellationToken = default)
+    {
+        var response = await SendCommandAsync(IpcCommandType.ListQuarantine, null, cancellationToken).ConfigureAwait(false);
+        return DeserializePayload<IReadOnlyList<QuarantineItem>>(response);
+    }
+
+    /// <summary>
+    /// Demande au service d'isoler un fichier suspect dans la quarantaine chiffrée.
+    /// </summary>
+    /// <param name="filePath">Chemin complet du fichier à isoler.</param>
+    /// <param name="reason">Motif technique d'isolation.</param>
+    /// <param name="detectionEngine">Moteur d'origine.</param>
+    /// <param name="threatName">Nom éventuel de la menace.</param>
+    /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <returns>Réponse IPC et élément de quarantaine créé le cas échéant.</returns>
+    public async Task<(IpcResponse Response, QuarantineItem? Item)> QuarantineFileAsync(
+        string filePath,
+        string reason,
+        string detectionEngine = "Guardian.Service",
+        string? threatName = null,
+        CancellationToken cancellationToken = default)
+    {
+        var payloadJson = JsonSerializer.Serialize(
+            new IpcQuarantineFilePayload(filePath, reason, detectionEngine, threatName),
+            JsonOptions);
+        var response = await SendCommandAsync(IpcCommandType.QuarantineFile, payloadJson, cancellationToken).ConfigureAwait(false);
+        return (response, DeserializePayload<QuarantineItem>(response));
+    }
+
+    /// <summary>
+    /// Demande au service la restauration d'un élément de quarantaine (requiert généralement des droits administrateur).
+    /// </summary>
+    /// <param name="itemId">Identifiant de l'élément en quarantaine.</param>
+    /// <param name="destinationPath">Chemin cible optionnel de restauration.</param>
+    /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <returns>Réponse IPC et chemin restauré le cas échéant.</returns>
+    public async Task<(IpcResponse Response, string? RestoredPath)> RestoreQuarantineItemAsync(
+        Guid itemId,
+        string? destinationPath = null,
+        CancellationToken cancellationToken = default)
+    {
+        var payloadJson = JsonSerializer.Serialize(new IpcQuarantineItemIdPayload(itemId, destinationPath), JsonOptions);
+        var response = await SendCommandAsync(IpcCommandType.RestoreQuarantineItem, payloadJson, cancellationToken).ConfigureAwait(false);
+        return (response, DeserializePayload<string>(response));
+    }
+
+    /// <summary>
+    /// Demande au service la suppression définitive d'un élément de quarantaine (requiert généralement des droits administrateur).
+    /// </summary>
+    /// <param name="itemId">Identifiant de l'élément en quarantaine.</param>
+    /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <returns>Réponse IPC et indicateur de suppression confirmée.</returns>
+    public async Task<(IpcResponse Response, bool Deleted)> DeleteQuarantineItemAsync(
+        Guid itemId,
+        CancellationToken cancellationToken = default)
+    {
+        var payloadJson = JsonSerializer.Serialize(new IpcQuarantineItemIdPayload(itemId), JsonOptions);
+        var response = await SendCommandAsync(IpcCommandType.DeleteQuarantineItem, payloadJson, cancellationToken).ConfigureAwait(false);
+        return (response, DeserializePayload<bool>(response));
+    }
+
+    /// <summary>
+    /// Interroge l'assistant IA local défensif via le service Guardian.
+    /// </summary>
+    /// <param name="query">Question posée par l'opérateur.</param>
+    /// <param name="sessionId">Identifiant de session conversationnelle optionnel.</param>
+    /// <param name="includeRecentSignals">Inclure les signaux comportementaux récents du service.</param>
+    /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <returns>Réponse IPC et réponse structurée de l'assistant local.</returns>
+    public async Task<(IpcResponse Response, AssistantResponse? Answer)> AskAssistantAsync(
+        string query,
+        string? sessionId = null,
+        bool includeRecentSignals = true,
+        CancellationToken cancellationToken = default)
+    {
+        var payloadJson = JsonSerializer.Serialize(
+            new IpcAskAssistantPayload(query, sessionId, includeRecentSignals),
+            JsonOptions);
+        var response = await SendCommandAsync(IpcCommandType.AskAssistant, payloadJson, cancellationToken).ConfigureAwait(false);
+        return (response, DeserializePayload<AssistantResponse>(response));
+    }
+
+    /// <summary>
+    /// Interroge la liste paginée des menaces persistées dans le référentiel local.
+    /// </summary>
+    /// <param name="query">Filtre optionnel de pagination et verdict.</param>
+    /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <returns>Page de menaces persistées ou <see langword="null"/> en cas d'échec.</returns>
+    public async Task<PagedResult<ThreatRecordDto>?> GetThreatsAsync(
+        ThreatQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        var payloadJson = query is not null ? JsonSerializer.Serialize(query, JsonOptions) : null;
+        var response = await SendCommandAsync(IpcCommandType.GetThreats, payloadJson, cancellationToken).ConfigureAwait(false);
+        return DeserializePayload<PagedResult<ThreatRecordDto>>(response);
+    }
+
+    /// <summary>
+    /// Interroge la liste paginée des événements d'audit persistés dans le référentiel local.
+    /// </summary>
+    /// <param name="query">Filtre optionnel de pagination.</param>
+    /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <returns>Page d'événements d'audit ou <see langword="null"/> en cas d'échec.</returns>
+    public async Task<PagedResult<AuditEventDto>?> GetAuditEventsAsync(
+        EventQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        var payloadJson = query is not null ? JsonSerializer.Serialize(query, JsonOptions) : null;
+        var response = await SendCommandAsync(IpcCommandType.GetAuditEvents, payloadJson, cancellationToken).ConfigureAwait(false);
+        return DeserializePayload<PagedResult<AuditEventDto>>(response);
     }
 
     private Task<IpcResponse> SendCommandAsync(

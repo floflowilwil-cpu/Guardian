@@ -1,13 +1,23 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Common;
+using Guardian.Contracts.Data;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Scanning;
+using Guardian.Contracts.Signatures;
 using Guardian.Service.Configuration;
 using Guardian.Service.Hosting;
 using Guardian.Service.Ipc;
 using Guardian.Service.Security;
+using Guardian.Service.Storage;
+using Guardian.Signatures;
+using Guardian.Windows.Environment;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -64,6 +74,8 @@ public class NamedPipeIpcIntegrationTests
                 Assert.Contains(health.Components, c => c.ComponentName == GuardianServiceConstants.SelfIntegrityComponentName);
                 Assert.Contains(health.Components, c => c.ComponentName == GuardianServiceConstants.SystemMonitorComponentName);
                 Assert.Contains(health.Components, c => c.ComponentName == GuardianServiceConstants.IpcComponentName);
+                Assert.Contains(health.Components, c => c.ComponentName == GuardianServiceConstants.AiComponentName);
+                Assert.Contains(health.Components, c => c.ComponentName == GuardianServiceConstants.QuarantineComponentName);
 
                 var sysEvents = await client.GetRecentSystemEventsAsync(10);
                 Assert.NotNull(sysEvents);
@@ -163,6 +175,139 @@ public class NamedPipeIpcIntegrationTests
         finally
         {
             await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task NamedPipeServer_WithDataStorageQuarantineAndAi_ShouldPersistThreatsAndExecuteAllCommands()
+    {
+        var pipeName = $"Guardian.Test.FullE2E.{Guid.NewGuid():N}";
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"guardian-ipc-e2e-{Guid.NewGuid():N}");
+        var scanDir = Path.Combine(tempRoot, "targets");
+        var dataDir = Path.Combine(tempRoot, "data");
+        Directory.CreateDirectory(scanDir);
+
+        try
+        {
+            const string canaryPayload = "guardian-integration-malware-canary-v1";
+            var canaryPath = Path.Combine(scanDir, "canary.bin");
+            var canaryBytes = Encoding.UTF8.GetBytes(canaryPayload);
+            await File.WriteAllBytesAsync(canaryPath, canaryBytes);
+            var canarySha256 = Convert.ToHexStringLower(SHA256.HashData(canaryBytes));
+
+            var builder = Host.CreateApplicationBuilder();
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["GuardianService:IpcPipeName"] = pipeName,
+                ["GuardianService:HeartbeatIntervalSeconds"] = "1",
+                ["GuardianService:HeartbeatStaleThresholdSeconds"] = "15",
+                ["GuardianService:ShutdownTimeoutSeconds"] = "5",
+                ["GuardianService:DataDirectoryOverride"] = dataDir,
+                ["GuardianService:RequireAdminForQuarantineRestoreAndDelete"] = "false"
+            });
+            builder.Services.AddSingleton<ISignatureProvider>(new InMemorySignatureProvider(
+            [
+                new SignatureMatch
+                {
+                    SignatureId = "CANARY-INT-01",
+                    Sha256 = canarySha256,
+                    ThreatName = "Canary.Integration.Test",
+                    ThreatFamily = "Test",
+                    Severity = SignalSeverity.High
+                }
+            ]));
+            builder.Services.AddGuardianServiceCore(builder.Configuration);
+            builder.Services.AddGuardianDataStorage();
+
+            using var host = builder.Build();
+            await host.StartAsync();
+
+            try
+            {
+                var client = new NamedPipeIpcClient(pipeName, timeout: TimeSpan.FromSeconds(5));
+
+                var (startResp, _) = await client.StartScanAsync(ScanScope.Custom, scanDir);
+                Assert.True(startResp.Success);
+
+                IpcScanStatusDto? scanStatus = null;
+                for (var attempt = 0; attempt < 60; attempt++)
+                {
+                    scanStatus = await client.GetScanStatusAsync();
+                    if (scanStatus is { IsRunning: false, LastCompletedSummary: not null })
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(50);
+                }
+
+                Assert.NotNull(scanStatus?.LastCompletedSummary);
+                Assert.Single(scanStatus.LastCompletedSummary.Findings);
+
+                // Attendre brièvement que la persistance SQLite asynchrone post-scan soit visible.
+                PagedResult<ThreatRecordDto>? threats = null;
+                for (var attempt = 0; attempt < 20; attempt++)
+                {
+                    threats = await client.GetThreatsAsync();
+                    if (threats is { TotalCount: >= 1 })
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(50);
+                }
+
+                Assert.NotNull(threats);
+                Assert.True(threats.TotalCount >= 1);
+                Assert.Contains(threats.Items, t => t.DisplayName == "Canary.Integration.Test");
+
+                var (qResp, qItem) = await client.QuarantineFileAsync(
+                    canaryPath,
+                    "Matched Canary-INT-01",
+                    "Guardian.Scanner",
+                    "Canary.Integration.Test");
+                Assert.True(qResp.Success);
+                Assert.NotNull(qItem);
+                Assert.False(File.Exists(canaryPath));
+
+                var listed = await client.ListQuarantineAsync();
+                Assert.NotNull(listed);
+                Assert.Contains(listed, x => x.Id == qItem.Id);
+
+                var (restResp, restoredPath) = await client.RestoreQuarantineItemAsync(qItem.Id);
+                Assert.True(restResp.Success);
+                Assert.Equal(canaryPath, restoredPath);
+                Assert.True(File.Exists(canaryPath));
+
+                var (qResp2, qItem2) = await client.QuarantineFileAsync(canaryPath, "Re-quarantine before delete");
+                Assert.True(qResp2.Success);
+                Assert.NotNull(qItem2);
+
+                var (delResp, deleted) = await client.DeleteQuarantineItemAsync(qItem2.Id);
+                Assert.True(delResp.Success);
+                Assert.True(deleted);
+
+                var (aiResp, answer) = await client.AskAssistantAsync("Résume l'état des détections");
+                Assert.True(aiResp.Success);
+                Assert.NotNull(answer);
+                Assert.False(string.IsNullOrWhiteSpace(answer.ResponseText));
+
+                var audits = await client.GetAuditEventsAsync();
+                Assert.NotNull(audits);
+                Assert.True(audits.TotalCount >= 3);
+            }
+            finally
+            {
+                await host.StopAsync();
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
         }
     }
 

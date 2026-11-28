@@ -1,20 +1,33 @@
+using Guardian.AI.Anomaly;
+using Guardian.AI.Assistant;
+using Guardian.AI.Classification;
+using Guardian.AI.Governance;
+using Guardian.AI.Health;
+using Guardian.AI.SecurityDefense;
+using Guardian.Contracts.AI;
 using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Heuristics;
 using Guardian.Contracts.Ipc;
+using Guardian.Contracts.Quarantine;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.Signatures;
+using Guardian.Quarantine;
 using Guardian.Scanner;
 using Guardian.Scanner.Heuristics;
+using Guardian.Service.AI;
 using Guardian.Service.Configuration;
 using Guardian.Service.Health;
 using Guardian.Service.Ipc;
+using Guardian.Service.Quarantine;
 using Guardian.Service.Scanning;
 using Guardian.Service.Security;
 using Guardian.Service.Watchdog;
 using Guardian.Signatures;
 using Guardian.SystemMonitor;
 using Guardian.Windows;
+using Guardian.Windows.Environment;
+using Guardian.Windows.Security;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -104,6 +117,31 @@ public static class GuardianServiceRegistrationExtensions
         services.TryAddSingleton<IScanOrchestrator, ScanOrchestrator>();
         services.AddSingleton<IScanExecutionCoordinator, ScanExecutionCoordinator>();
 
+        services.TryAddSingleton<IKeyProtector, PlatformSafeKeyProtector>();
+        services.TryAddSingleton<IQuarantineJournal>(sp =>
+        {
+            var opts = sp.GetRequiredService<IOptions<GuardianServiceOptions>>().Value;
+            var inspector = sp.GetRequiredService<IWindowsPrivilegeInspector>();
+            var aclInspector = sp.GetRequiredService<IWindowsAclInspector>();
+            return new LazyFileQuarantineJournal(() =>
+            {
+                var root = QuarantineDirectoryResolver.ResolvePath(inspector, opts);
+                QuarantineDirectoryResolver.EnsureHardenedDirectory(root, aclInspector);
+                return Path.Combine(root, "quarantine-journal.log");
+            });
+        });
+        services.TryAddSingleton<IQuarantineService, ResilientQuarantineService>();
+
+        services.TryAddSingleton<IAiSecurityGuard, AiSecurityGuard>();
+        services.TryAddSingleton<IsolationForestAnomalyDetector>();
+        services.TryAddSingleton<IAnomalyDetector>(sp => sp.GetRequiredService<IsolationForestAnomalyDetector>());
+        services.TryAddSingleton<IThreatClassifier>(sp => new ThreatClassifier(
+            anomalyDetector: sp.GetRequiredService<IsolationForestAnomalyDetector>(),
+            securityGuard: sp.GetRequiredService<IAiSecurityGuard>()));
+        services.TryAddSingleton<IModelRegistry>(sp => new ModelRegistry(sp.GetRequiredService<IThreatClassifier>()));
+        services.TryAddSingleton<ILocalAiAssistant>(sp => new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
+        services.TryAddSingleton<AiHealthService>();
+
         services.AddSingleton<IpcReplayGuard>();
         services.AddSingleton<IIpcRequestDispatcher, IpcRequestDispatcher>();
 
@@ -113,9 +151,17 @@ public static class GuardianServiceRegistrationExtensions
         services.AddSingleton<SystemMonitorHostWorker>();
         services.AddSingleton<IMonitoredComponent>(sp => sp.GetRequiredService<SystemMonitorHostWorker>());
 
+        services.AddSingleton<GuardianQuarantineHostWorker>();
+        services.AddSingleton<IMonitoredComponent>(sp => sp.GetRequiredService<GuardianQuarantineHostWorker>());
+
+        services.AddSingleton<GuardianAiHostWorker>();
+        services.AddSingleton<IMonitoredComponent>(sp => sp.GetRequiredService<GuardianAiHostWorker>());
+
         services.AddSingleton<GuardianWatchdogService>();
         services.AddHostedService<GuardianCoreHostWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<SystemMonitorHostWorker>());
+        services.AddHostedService(sp => sp.GetRequiredService<GuardianQuarantineHostWorker>());
+        services.AddHostedService(sp => sp.GetRequiredService<GuardianAiHostWorker>());
         services.AddHostedService(sp => sp.GetRequiredService<NamedPipeIpcServer>());
         services.AddHostedService(sp => sp.GetRequiredService<GuardianWatchdogService>());
         services.AddHostedService<SelfIntegrityWorker>();

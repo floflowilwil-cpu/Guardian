@@ -81,5 +81,40 @@ public enum IpcCommandType
     /// <summary>
     /// Exécute une inspection défensive des métadonnées mémoire sans lecture de contenu privé.
     /// </summary>
-    RunMemoryAnalysis = 14
+    RunMemoryAnalysis = 14,
+
+    /// <summary>
+    /// Liste les éléments actuellement isolés dans la quarantaine chiffrée.
+    /// </summary>
+    ListQuarantine = 15,
+
+    /// <summary>
+    /// Isole un fichier suspect dans la quarantaine chiffrée du service.
+    /// </summary>
+    QuarantineFile = 16,
+
+    /// <summary>
+    /// Restaure un élément depuis la quarantaine (réservé aux administrateurs).
+    /// </summary>
+    RestoreQuarantineItem = 17,
+
+    /// <summary>
+    /// Supprime définitivement un élément de la quarantaine (réservé aux administrateurs).
+    /// </summary>
+    DeleteQuarantineItem = 18,
+
+    /// <summary>
+    /// Interroge l'assistant IA local avec le contexte défensif du service.
+    /// </summary>
+    AskAssistant = 19,
+
+    /// <summary>
+    /// Récupère les menaces persistées dans le référentiel local.
+    /// </summary>
+    GetThreats = 20,
+
+    /// <summary>
+    /// Récupère les événements d'audit récents du référentiel local.
+    /// </summary>
+    GetAuditEvents = 21
 }

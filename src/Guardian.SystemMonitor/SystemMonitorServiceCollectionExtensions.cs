@@ -44,6 +44,7 @@ public static class SystemMonitorServiceCollectionExtensions
         services.AddSingleton<BoundedSystemEventStore>();
         services.TryAddSingleton<IRemovableDriveProvider, WindowsRemovableDriveProvider>();
         services.AddSingleton<WindowsEtwCapabilityProbe>();
+        services.TryAddSingleton<IWindowsEtwSessionSensor, WindowsEtwSessionSensor>();
         services.AddSingleton<SystemMonitorService>();
         services.AddSingleton<ISystemMonitor>(sp => sp.GetRequiredService<SystemMonitorService>());
         services.AddSingleton<IBehaviorMonitor>(sp => sp.GetRequiredService<SystemMonitorService>());

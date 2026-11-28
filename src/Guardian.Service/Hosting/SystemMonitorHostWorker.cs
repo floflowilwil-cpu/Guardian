@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
 using Guardian.Contracts.Common;
+using Guardian.Contracts.Data;
 using Guardian.Contracts.Health;
+using Guardian.Contracts.System;
 using Guardian.Service.Configuration;
 using Guardian.Service.Watchdog;
 using Guardian.SystemMonitor;
@@ -22,9 +25,12 @@ public sealed class SystemMonitorHostWorker : BackgroundService, IMonitoredCompo
     private readonly IOptions<GuardianServiceOptions> _options;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<SystemMonitorHostWorker> _logger;
+    private readonly IEventRepository? _eventRepository;
     private readonly SemaphoreSlim _restartGate = new(1, 1);
+    private readonly ConcurrentDictionary<Guid, Task> _pendingPersistenceTasks = new();
 
     private volatile bool _isHealthy;
+    private volatile bool _isStopping;
     private DateTimeOffset? _lastHeartbeatUtc;
 
     /// <summary>
@@ -36,13 +42,15 @@ public sealed class SystemMonitorHostWorker : BackgroundService, IMonitoredCompo
     /// <param name="options">Options validées du service.</param>
     /// <param name="timeProvider">Horloge injectée.</param>
     /// <param name="logger">Journaliseur structuré.</param>
+    /// <param name="eventRepository">Référentiel optionnel de persistance des événements système significatifs.</param>
     public SystemMonitorHostWorker(
         SystemMonitorService systemMonitor,
         IGuardianHealthService healthService,
         IWindowsPrivilegeInspector privilegeInspector,
         IOptions<GuardianServiceOptions> options,
         TimeProvider timeProvider,
-        ILogger<SystemMonitorHostWorker> logger)
+        ILogger<SystemMonitorHostWorker> logger,
+        IEventRepository? eventRepository = null)
     {
         _systemMonitor = systemMonitor ?? throw new ArgumentNullException(nameof(systemMonitor));
         _healthService = healthService ?? throw new ArgumentNullException(nameof(healthService));
@@ -50,6 +58,7 @@ public sealed class SystemMonitorHostWorker : BackgroundService, IMonitoredCompo
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _eventRepository = eventRepository;
     }
 
     /// <inheritdoc />
@@ -64,6 +73,12 @@ public sealed class SystemMonitorHostWorker : BackgroundService, IMonitoredCompo
     /// <inheritdoc />
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
+        _isStopping = false;
+        if (_eventRepository is not null)
+        {
+            _systemMonitor.EventDetected += OnSystemEventDetected;
+        }
+
         await _systemMonitor.StartAsync(cancellationToken).ConfigureAwait(false);
 
         var now = _timeProvider.GetUtcNow();
@@ -100,7 +115,10 @@ public sealed class SystemMonitorHostWorker : BackgroundService, IMonitoredCompo
     /// <inheritdoc />
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        _isStopping = true;
         _isHealthy = false;
+        _systemMonitor.EventDetected -= OnSystemEventDetected;
+
         var now = _timeProvider.GetUtcNow();
         _lastHeartbeatUtc = now;
 
@@ -111,6 +129,18 @@ public sealed class SystemMonitorHostWorker : BackgroundService, IMonitoredCompo
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "SystemMonitor encountered an error while stopping.");
+        }
+
+        if (!_pendingPersistenceTasks.IsEmpty)
+        {
+            try
+            {
+                await Task.WhenAll(_pendingPersistenceTasks.Values).WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignoré au moment de l'arrêt propre.
+            }
         }
 
         await PublishHealthAsync(now, isStopping: true, CancellationToken.None).ConfigureAwait(false);
@@ -141,8 +171,40 @@ public sealed class SystemMonitorHostWorker : BackgroundService, IMonitoredCompo
     /// <inheritdoc />
     public override void Dispose()
     {
+        _systemMonitor.EventDetected -= OnSystemEventDetected;
         _restartGate.Dispose();
         base.Dispose();
+    }
+
+    private void OnSystemEventDetected(object? sender, SystemSecurityEventDto evt)
+    {
+        if (_isStopping || _eventRepository is null || evt.Severity < EventSeverity.Medium)
+        {
+            return;
+        }
+
+        var trackingId = Guid.NewGuid();
+        var task = PersistSystemEventSafeAsync(evt, trackingId);
+        _pendingPersistenceTasks[trackingId] = task;
+    }
+
+    private async Task PersistSystemEventSafeAsync(SystemSecurityEventDto evt, Guid trackingId)
+    {
+        try
+        {
+            if (_eventRepository is not null)
+            {
+                await _eventRepository.AppendSystemEventAsync(evt, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to persist behavioral system event {EventId}.", evt.EventId);
+        }
+        finally
+        {
+            _pendingPersistenceTasks.TryRemove(trackingId, out _);
+        }
     }
 
     private Task PublishHealthAsync(

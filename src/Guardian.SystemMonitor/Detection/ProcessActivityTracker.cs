@@ -220,6 +220,45 @@ public sealed class ProcessActivityTracker
             || normalized.Contains(@"\tmp\", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Classifie une création de processus selon la filiation parent/enfant et l'emplacement binaire.
+    /// </summary>
+    /// <param name="processName">Nom du processus démarré.</param>
+    /// <param name="processId">Identifiant PID du processus démarré.</param>
+    /// <param name="parentProcessId">Identifiant PID du processus parent, le cas échéant.</param>
+    /// <param name="parentProcessName">Nom du processus parent, le cas échéant.</param>
+    /// <param name="executablePath">Chemin du binaire exécuté, le cas échéant.</param>
+    /// <returns>Gravité évaluée, résumé lisible et indicateur de filiation suspecte.</returns>
+    public static (EventSeverity Severity, string Summary, bool IsSuspiciousSpawn) ClassifyProcessCreation(
+        string processName,
+        int processId,
+        int? parentProcessId,
+        string? parentProcessName,
+        string? executablePath)
+    {
+        var childBase = NormalizeProcessName(processName);
+        var parentBase = NormalizeProcessName(parentProcessName);
+        var isSuspiciousSpawn = parentBase is not null
+            && OfficeAndDocumentParents.Contains(parentBase)
+            && ScriptAndLivingOffTheLandChildren.Contains(childBase);
+
+        var isTempBinary = IsSuspiciousTempOrPublicPath(executablePath);
+
+        var severity = isSuspiciousSpawn
+            ? EventSeverity.High
+            : isTempBinary
+                ? EventSeverity.Medium
+                : EventSeverity.Info;
+
+        var summary = isSuspiciousSpawn
+            ? $"Enchaînement parent/enfant suspect : '{parentProcessName}' (PID {parentProcessId}) a lancé '{processName}' (PID {processId})."
+            : isTempBinary
+                ? $"Exécutable lancé depuis un dossier temporaire ou public : '{processName}' ({executablePath})."
+                : $"Nouveau processus observé : '{processName}' (PID {processId}).";
+
+        return (severity, summary, isSuspiciousSpawn);
+    }
+
     private SystemSecurityEventDto BuildProcessCreationEvent(
         ProcessInfoDto proc,
         Dictionary<int, ProcessInfoDto> currentByPid,
@@ -238,25 +277,12 @@ public sealed class ProcessActivityTracker
             }
         }
 
-        var childBase = NormalizeProcessName(proc.ProcessName);
-        var parentBase = NormalizeProcessName(parentName);
-        var isSuspiciousSpawn = parentBase is not null
-            && OfficeAndDocumentParents.Contains(parentBase)
-            && ScriptAndLivingOffTheLandChildren.Contains(childBase);
-
-        var isTempBinary = IsSuspiciousTempOrPublicPath(proc.ExecutablePath);
-
-        var severity = isSuspiciousSpawn
-            ? EventSeverity.High
-            : isTempBinary
-                ? EventSeverity.Medium
-                : EventSeverity.Info;
-
-        var summary = isSuspiciousSpawn
-            ? $"Enchaînement parent/enfant suspect : '{parentName}' (PID {proc.ParentProcessId}) a lancé '{proc.ProcessName}' (PID {proc.ProcessId})."
-            : isTempBinary
-                ? $"Exécutable lancé depuis un dossier temporaire ou public : '{proc.ProcessName}' ({proc.ExecutablePath})."
-                : $"Nouveau processus observé : '{proc.ProcessName}' (PID {proc.ProcessId}).";
+        var (severity, summary, _) = ClassifyProcessCreation(
+            proc.ProcessName,
+            proc.ProcessId,
+            proc.ParentProcessId,
+            parentName,
+            proc.ExecutablePath);
 
         var metadata = new Dictionary<string, string>
         {

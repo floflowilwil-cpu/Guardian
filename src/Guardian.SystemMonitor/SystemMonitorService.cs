@@ -33,6 +33,7 @@ public sealed class SystemMonitorService : ISystemMonitor, IBehaviorMonitor, IDi
     private readonly IRemovableDriveProvider _removableDriveProvider;
     private readonly BoundedSystemEventStore _eventStore;
     private readonly WindowsEtwCapabilityProbe _etwProbe;
+    private readonly IWindowsEtwSessionSensor? _etwSessionSensor;
     private readonly IOptions<SystemMonitorOptions> _options;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<SystemMonitorService> _logger;
@@ -72,6 +73,7 @@ public sealed class SystemMonitorService : ISystemMonitor, IBehaviorMonitor, IDi
     /// <param name="options">Options validées de surveillance.</param>
     /// <param name="timeProvider">Horloge injectée.</param>
     /// <param name="logger">Journaliseur structuré.</param>
+    /// <param name="etwSessionSensor">Capteur ETW temps réel optionnel.</param>
     public SystemMonitorService(
         IWindowsProcessAdapter processAdapter,
         IWindowsServiceAdapter serviceAdapter,
@@ -85,7 +87,8 @@ public sealed class SystemMonitorService : ISystemMonitor, IBehaviorMonitor, IDi
         WindowsEtwCapabilityProbe etwProbe,
         IOptions<SystemMonitorOptions> options,
         TimeProvider timeProvider,
-        ILogger<SystemMonitorService> logger)
+        ILogger<SystemMonitorService> logger,
+        IWindowsEtwSessionSensor? etwSessionSensor = null)
     {
         _processAdapter = processAdapter ?? throw new ArgumentNullException(nameof(processAdapter));
         _serviceAdapter = serviceAdapter ?? throw new ArgumentNullException(nameof(serviceAdapter));
@@ -97,6 +100,7 @@ public sealed class SystemMonitorService : ISystemMonitor, IBehaviorMonitor, IDi
         _removableDriveProvider = removableDriveProvider ?? throw new ArgumentNullException(nameof(removableDriveProvider));
         _eventStore = eventStore ?? throw new ArgumentNullException(nameof(eventStore));
         _etwProbe = etwProbe ?? throw new ArgumentNullException(nameof(etwProbe));
+        _etwSessionSensor = etwSessionSensor;
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -154,7 +158,9 @@ public sealed class SystemMonitorService : ISystemMonitor, IBehaviorMonitor, IDi
                 return Task.CompletedTask;
             }
 
-            _etwCapability = _etwProbe.Probe();
+            _etwCapability = _etwSessionSensor is not null
+                ? _etwSessionSensor.Start()
+                : _etwProbe.Probe();
             _startedAtUtc = _timeProvider.GetUtcNow();
 
             var opts = _options.Value;
@@ -199,6 +205,7 @@ public sealed class SystemMonitorService : ISystemMonitor, IBehaviorMonitor, IDi
         }
 
         _burstSensor.Stop();
+        _etwSessionSensor?.Stop();
 
         if (cts is not null)
         {
@@ -365,6 +372,7 @@ public sealed class SystemMonitorService : ISystemMonitor, IBehaviorMonitor, IDi
         }
 
         _burstSensor.Dispose();
+        _etwSessionSensor?.Stop();
         _cycleGate.Dispose();
     }
 

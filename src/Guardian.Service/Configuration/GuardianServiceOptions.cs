@@ -63,6 +63,21 @@ public sealed class GuardianServiceOptions
     public string? DataDirectoryOverride { get; set; }
 
     /// <summary>
+    /// Répertoire de quarantaine de remplacement (sinon sous-dossier sécurisé du répertoire de données ou <c>%ProgramData%\Guardian\quarantine</c>).
+    /// </summary>
+    public string? QuarantineDirectoryOverride { get; set; }
+
+    /// <summary>
+    /// Durée de rétention des éléments en quarantaine avant purge automatique en jours.
+    /// </summary>
+    public int QuarantineRetentionDays { get; set; } = 30;
+
+    /// <summary>
+    /// Exige des privilèges administrateur pour restaurer ou supprimer définitivement un élément en quarantaine.
+    /// </summary>
+    public bool RequireAdminForQuarantineRestoreAndDelete { get; set; } = true;
+
+    /// <summary>
     /// Nom du Named Pipe local utilisé par le serveur IPC.
     /// </summary>
     public string IpcPipeName { get; set; } = IpcProtocolConstants.DefaultPipeName;
@@ -101,6 +116,8 @@ public sealed class GuardianServiceOptions
         GuardianServiceConstants.WatchdogComponentName,
         GuardianServiceConstants.SelfIntegrityComponentName,
         GuardianServiceConstants.SystemMonitorComponentName,
-        GuardianServiceConstants.IpcComponentName
+        GuardianServiceConstants.IpcComponentName,
+        GuardianServiceConstants.AiComponentName,
+        GuardianServiceConstants.QuarantineComponentName
     ];
 }

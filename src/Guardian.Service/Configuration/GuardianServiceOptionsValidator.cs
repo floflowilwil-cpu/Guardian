@@ -57,6 +57,11 @@ public sealed class GuardianServiceOptionsValidator : IValidateOptions<GuardianS
             errors.Add("IntegrityCheckIntervalMinutes must be between 1 and 1440 minutes.");
         }
 
+        if (options.QuarantineRetentionDays is < 1 or > 3650)
+        {
+            errors.Add("QuarantineRetentionDays must be between 1 and 3650 days.");
+        }
+
         if (string.IsNullOrWhiteSpace(options.IpcPipeName))
         {
             errors.Add("IpcPipeName must not be empty.");

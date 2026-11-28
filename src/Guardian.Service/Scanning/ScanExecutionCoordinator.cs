@@ -1,5 +1,9 @@
+using Guardian.Contracts.AI.Models;
+using Guardian.Contracts.Common;
+using Guardian.Contracts.Data;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Scanning;
+using Guardian.Service.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace Guardian.Service.Scanning;
@@ -11,6 +15,9 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
 {
     private readonly IScanOrchestrator _scanOrchestrator;
     private readonly ILogger<ScanExecutionCoordinator> _logger;
+    private readonly IThreatRepository? _threatRepository;
+    private readonly IEventRepository? _eventRepository;
+    private readonly TimeProvider _timeProvider;
     private readonly object _gate = new();
 
     private bool _isRunning;
@@ -30,12 +37,21 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
     /// </summary>
     /// <param name="scanOrchestrator">Orchestrateur de scan de fichiers.</param>
     /// <param name="logger">Journaliseur structuré.</param>
+    /// <param name="threatRepository">Référentiel optionnel de persistance des menaces détectées.</param>
+    /// <param name="eventRepository">Référentiel optionnel des événements d'audit.</param>
+    /// <param name="timeProvider">Horloge injectée optionnelle.</param>
     public ScanExecutionCoordinator(
         IScanOrchestrator scanOrchestrator,
-        ILogger<ScanExecutionCoordinator> logger)
+        ILogger<ScanExecutionCoordinator> logger,
+        IThreatRepository? threatRepository = null,
+        IEventRepository? eventRepository = null,
+        TimeProvider? timeProvider = null)
     {
         _scanOrchestrator = scanOrchestrator ?? throw new ArgumentNullException(nameof(scanOrchestrator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _threatRepository = threatRepository;
+        _eventRepository = eventRepository;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <inheritdoc />
@@ -189,6 +205,8 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
                 summary.FilesScanned,
                 summary.FilesSkipped,
                 summary.Findings.Count);
+
+            await PersistScanOutcomeAsync(scanId, scope, customPath, summary).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -203,6 +221,7 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
             }
 
             _logger.LogInformation("Scan {ScanId} was canceled.", scanId);
+            await AppendScanAuditSafeAsync(scanId, scope, customPath, succeeded: false, "Scan canceled.").ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -217,6 +236,7 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
             }
 
             _logger.LogError(ex, "Scan {ScanId} failed unexpectedly.", scanId);
+            await AppendScanAuditSafeAsync(scanId, scope, customPath, succeeded: false, $"Scan failed: {ex.GetType().Name}.").ConfigureAwait(false);
         }
         finally
         {
@@ -245,6 +265,107 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
             FindingsCount: _findingsCount,
             StatusMessage: _statusMessage,
             LastCompletedSummary: _lastCompletedSummary);
+    }
+
+    private async Task PersistScanOutcomeAsync(
+        Guid scanId,
+        ScanScope scope,
+        string? customPath,
+        ScanSummary summary)
+    {
+        if (_threatRepository is not null && summary.Findings.Count > 0)
+        {
+            var now = _timeProvider.GetUtcNow();
+            foreach (var finding in summary.Findings)
+            {
+                try
+                {
+                    var detectionSource = finding.Signature is not null
+                        ? "Signature"
+                        : finding.HeuristicFindings.Count > 0
+                            ? "Heuristic"
+                            : GuardianServiceConstants.ScannerComponentName;
+
+                    var displayName = finding.Signature?.ThreatName
+                        ?? Path.GetFileName(finding.FilePath);
+
+                    var baselineScore = finding.Verdict == ThreatVerdict.Malicious ? 90 : 50;
+                    var heuristicPoints = (int)Math.Round(Math.Clamp(finding.HeuristicScore, 0.0, 1.0) * 100.0);
+                    var riskScore = Math.Clamp(Math.Max(baselineScore, heuristicPoints), 0, 100);
+
+                    var evidence = finding.Reasons
+                        .Select(reason => new ThreatEvidenceDto(
+                            EvidenceId: Guid.NewGuid(),
+                            ObservedAtUtc: new DateTimeOffset(DateTime.SpecifyKind(finding.ScannedAtUtc, DateTimeKind.Utc)),
+                            Kind: detectionSource,
+                            Description: reason,
+                            Metadata: new Dictionary<string, string>
+                            {
+                                ["detectedFileType"] = finding.DetectedFileType ?? "Unknown"
+                            }))
+                        .ToArray();
+
+                    var record = new ThreatRecordDto(
+                        ThreatId: Guid.NewGuid(),
+                        DetectedAtUtc: new DateTimeOffset(DateTime.SpecifyKind(finding.ScannedAtUtc, DateTimeKind.Utc)),
+                        UpdatedAtUtc: now,
+                        DisplayName: string.IsNullOrWhiteSpace(displayName) ? "DetectedThreat" : displayName,
+                        Verdict: finding.Verdict,
+                        RiskScore: riskScore,
+                        Status: ThreatStatus.Detected,
+                        DetectionSource: detectionSource,
+                        FilePath: finding.FilePath,
+                        Sha256: finding.Sha256,
+                        Evidence: evidence);
+
+                    await _threatRepository.UpsertAsync(record, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to persist scan finding for '{FilePath}'.", finding.FilePath);
+                }
+            }
+        }
+
+        await AppendScanAuditSafeAsync(
+            scanId,
+            scope,
+            customPath,
+            succeeded: true,
+            $"Scan {scope} completed: {summary.FilesScanned} scanned, {summary.Findings.Count} finding(s).")
+            .ConfigureAwait(false);
+    }
+
+    private async Task AppendScanAuditSafeAsync(
+        Guid scanId,
+        ScanScope scope,
+        string? customPath,
+        bool succeeded,
+        string details)
+    {
+        if (_eventRepository is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var auditEvent = new AuditEventDto(
+                EventId: Guid.NewGuid(),
+                TimestampUtc: _timeProvider.GetUtcNow(),
+                Category: "Scan",
+                Action: $"Scan{scope}",
+                Actor: GuardianServiceConstants.ScannerComponentName,
+                Target: string.IsNullOrWhiteSpace(customPath) ? scope.ToString() : customPath,
+                Succeeded: succeeded,
+                Details: $"{details} (ScanId={scanId:N})");
+
+            await _eventRepository.AppendAuditEventAsync(auditEvent, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to persist scan audit event for {ScanId}.", scanId);
+        }
     }
 
     private sealed class SynchronousProgress<T>(Action<T> onReport) : IProgress<T>

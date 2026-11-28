@@ -41,13 +41,9 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Guardian.IntegrationTests",
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Guardian.SecurityTests", "tests\Guardian.SecurityTests\Guardian.SecurityTests.csproj", "{C10387B4-95F3-4DF6-B0A3-8F5FF30E14AB}"
 EndProject
-Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Guardian.Signatures", "Guardian.Signatures", "{FDEFE465-F1BA-4E4F-A05C-CB5BCC08E58B}"
-	ProjectSection(SolutionItems) = preProject
-		InMemorySignatureProvider.cs = InMemorySignatureProvider.cs
-		Sha256Format.cs = Sha256Format.cs
-	EndProjectSection
-EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Guardian.Sandbox", "src\Guardian.Sandbox\Guardian.Sandbox.csproj", "{4DAA812D-7384-4170-B00E-AFE0054A1F17}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Guardian.Signatures", "src\Guardian.Signatures\Guardian.Signatures.csproj", "{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -275,6 +271,18 @@ Global
 		{4DAA812D-7384-4170-B00E-AFE0054A1F17}.Release|x64.Build.0 = Release|Any CPU
 		{4DAA812D-7384-4170-B00E-AFE0054A1F17}.Release|x86.ActiveCfg = Release|Any CPU
 		{4DAA812D-7384-4170-B00E-AFE0054A1F17}.Release|x86.Build.0 = Release|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Debug|x64.Build.0 = Debug|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Debug|x86.Build.0 = Debug|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Release|x64.ActiveCfg = Release|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Release|x64.Build.0 = Release|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Release|x86.ActiveCfg = Release|Any CPU
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -297,8 +305,8 @@ Global
 		{7B4BDB8D-E9B9-40D6-A590-A3AC1CD82AF3} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{C8453F72-D6F3-4098-8AE4-DB549E5EFC42} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{C10387B4-95F3-4DF6-B0A3-8F5FF30E14AB} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
-		{FDEFE465-F1BA-4E4F-A05C-CB5BCC08E58B} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{4DAA812D-7384-4170-B00E-AFE0054A1F17} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{C53BAEAC-98DF-48BC-99FD-3D3F419B773B} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {69DC7106-D057-4895-BF49-EC2894811C53}

@@ -1,0 +1,48 @@
+{
+  "schema_id": "ember-2018.pe.v2",
+  "schema_version": 2,
+  "task": "binary classification of Windows PE files",
+  "label_mapping": {
+    "0": "benign",
+    "1": "malicious",
+    "-1": "unlabeled; excluded from training and evaluation"
+  },
+  "input": {
+    "name": "features",
+    "tensor_type": "float32",
+    "shape": ["batch", 2381],
+    "positive_class_label": 1,
+    "feature_groups_in_order": [
+      { "name": "histogram", "offset": 0, "length": 256, "encoding": "byte counts normalized by their sum" },
+      { "name": "byteentropy", "offset": 256, "length": 256, "encoding": "256 counts normalized by their sum" },
+      { "name": "strings", "offset": 512, "length": 104, "encoding": "numstrings, avlength, printables, 96 normalized printable bins, entropy, paths, urls, registry, MZ" },
+      { "name": "general", "offset": 616, "length": 10, "encoding": "size, vsize, has_debug, exports, imports, has_relocations, has_resources, has_signature, has_tls, symbols" },
+      { "name": "header", "offset": 626, "length": 62, "encoding": "timestamp; five 10-bin FeatureHasher groups; eleven optional-header numeric values" },
+      { "name": "section", "offset": 688, "length": 255, "encoding": "five counts; hashed section size, entropy, virtual size, entry name, entry characteristics (50 each)" },
+      { "name": "imports", "offset": 943, "length": 1280, "encoding": "256 hashed lowercase library names; 1024 hashed library:function strings" },
+      { "name": "exports", "offset": 2223, "length": 128, "encoding": "FeatureHasher over exported function names" },
+      { "name": "datadirectories", "offset": 2351, "length": 30, "encoding": "size and virtual address for the first 15 directories in EMBER order" }
+    ],
+    "feature_hasher": {
+      "implementation": "scikit-learn FeatureHasher compatible",
+      "alternate_sign": true,
+      "hashing_algorithm": "scikit-learn FeatureHasher implementation; exact token encoding and signed bucket semantics must match"
+    }
+  },
+  "source_extractor": {
+    "implementation": "EMBER PEFeatureExtractor",
+    "feature_version": 2,
+    "reference_lief_version": "0.9.0"
+  },
+  "runtime": {
+    "model_format": "ONNX",
+    "runtime": "Microsoft.ML.OnnxRuntime CPU",
+    "score_meaning": "raw LightGBM score for class label 1; calibration not assessed",
+    "decision_threshold": "not set"
+  },
+  "compatibility": {
+    "guardian_static_pe_v1_compatible": false,
+    "required_extractor": "EMBER 2018 feature version 2 with identical group order, normalization, and hashing"
+  },
+  "source": "https://github.com/elastic/ember/blob/master/ember/features.py"
+}

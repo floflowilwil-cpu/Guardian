@@ -25,6 +25,7 @@
     <ProjectReference Include="..\..\src\Guardian.Service\Guardian.Service.csproj" />
     <ProjectReference Include="..\..\src\Guardian.Quarantine\Guardian.Quarantine.csproj" />
     <ProjectReference Include="..\..\src\Guardian.Sandbox\Guardian.Sandbox.csproj" />
+    <ProjectReference Include="..\..\src\Guardian.Updater\Guardian.Updater.csproj" />
   </ItemGroup>
 
   <ItemGroup>

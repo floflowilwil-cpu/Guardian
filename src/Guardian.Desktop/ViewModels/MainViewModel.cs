@@ -1,10 +1,13 @@
 ﻿using System.Collections.ObjectModel;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Guardian.Contracts.Common;
+using Guardian.Contracts.Notifications;
 using Guardian.Core.Notifications;
 using Guardian.Desktop.Infrastructure;
 using Guardian.Desktop.Models;
 using Guardian.Desktop.Services;
+using Guardian.Sandbox;
 
 namespace Guardian.Desktop.ViewModels;
 
@@ -55,6 +58,7 @@ public sealed class MainViewModel : ObservableObject
 {
     private readonly IGuardianClient _client;
     private readonly DispatcherTimer _timer;
+    private readonly ScanScheduler _scheduler;
     private NavItem _selected;
     private bool _refreshing;
     private GuardianSnapshot _lastSnapshot = GuardianSnapshot.Unknown;
@@ -75,7 +79,8 @@ public sealed class MainViewModel : ObservableObject
             }
         });
 
-        var notifications = new NotificationsViewModel(new InMemoryNotificationService());
+        var notificationService = new InMemoryNotificationService();
+        var notifications = new NotificationsViewModel(notificationService);
 
         Items =
         [
@@ -84,6 +89,7 @@ public sealed class MainViewModel : ObservableObject
             new("Protection", "\uEA18", "#34D399", new ProtectionViewModel()),
             new("Menaces", "\uE7BA", "#FBBF24", new ThreatsViewModel(client)),
             new("Quarantaine", "\uE72E", "#FB923C", new QuarantineViewModel(client)),
+            new("Sandbox", "\uE8B7", "#2DD4BF", new SandboxViewModel(new UnavailableSandboxOrchestrator(new RegistryHyperVDetector()))),
             new("Réseau", "\uE774", "#22D3EE", new NetworkViewModel()),
             new("Système", "\uE770", "#60A5FA", new SystemViewModel()),
             new("Rapports", "\uE9D9", "#F472B6", new ReportsViewModel(ScanHistoryStore.Default, () => Navigate(ScanPage))),
@@ -95,6 +101,19 @@ public sealed class MainViewModel : ObservableObject
         Notifications = notifications;
         var notificationsItem = Items.First(i => ReferenceEquals(i.Page, notifications));
         notifications.UnreadChanged += count => notificationsItem.Badge = count;
+
+        NavigateByIndexCommand = new RelayCommand(p =>
+        {
+            // Raccourcis Ctrl+1..9 ; un index négatif compte depuis la fin (-1 = dernier onglet, Paramètres).
+            if (p is string s && int.TryParse(s, out var i))
+            {
+                var index = i < 0 ? Items.Count + i : i;
+                if (index >= 0 && index < Items.Count)
+                {
+                    Select(Items[index]);
+                }
+            }
+        });
 
         NavigateCommand = new RelayCommand(p =>
         {
@@ -114,6 +133,25 @@ public sealed class MainViewModel : ObservableObject
             catch (Exception ex) { AppLog.Write(ex, "Actualisation périodique"); }
         };
         _timer.Start();
+
+        // Analyse planifiée (Paramètres) : lancée tant que l'application est ouverte.
+        _scheduler = new ScanScheduler(ScheduleStore.Default, () => ScanPage.IsScanning, kind =>
+        {
+            ScanPage.Prepare(kind);
+            if (ScanPage.StartCommand.CanExecute(null))
+            {
+                ScanPage.StartCommand.Execute(null);
+            }
+
+            _ = notificationService.PublishAsync(new NotificationDto(
+                Guid.NewGuid(),
+                DateTimeOffset.Now,
+                EventSeverity.Info,
+                Loc.T("Analyse planifiée"),
+                string.Format(Loc.T("Une analyse {0} planifiée vient de démarrer."), kind == ScanKind.Full ? Loc.T("complète") : Loc.T("rapide")),
+                "Guardian"));
+        });
+        _scheduler.Start();
         Loc.LanguageChanged += () => ApplyToPages(_lastSnapshot);
         _ = RefreshAsync();
     }
@@ -125,6 +163,8 @@ public sealed class MainViewModel : ObservableObject
     public NotificationsViewModel Notifications { get; }
 
     public ICommand NavigateCommand { get; }
+
+    public ICommand NavigateByIndexCommand { get; }
 
     public bool IsDemo => _client.IsDemo;
 

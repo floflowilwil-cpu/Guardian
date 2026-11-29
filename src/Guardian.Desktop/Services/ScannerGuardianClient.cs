@@ -1,6 +1,7 @@
 using System.IO;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.Signatures;
+using Guardian.Desktop.Infrastructure;
 using Guardian.Desktop.Models;
 using Guardian.Scanner;
 using Guardian.Scanner.Heuristics;
@@ -25,12 +26,14 @@ public sealed class ScannerGuardianClient : IGuardianClient
 
     private readonly IGuardianClient _inner;
     private readonly IScanOrchestrator _orchestrator;
+    private readonly ExclusionStore _exclusions;
     private IReadOnlyList<ThreatItem>? _scanFindings;
     private DateTime? _lastScan;
 
-    public ScannerGuardianClient(IGuardianClient inner)
+    public ScannerGuardianClient(IGuardianClient inner, ExclusionStore? exclusions = null)
     {
         _inner = inner;
+        _exclusions = exclusions ?? ExclusionStore.Default;
 
         var signatures = new InMemorySignatureProvider(
         [
@@ -89,14 +92,16 @@ public sealed class ScannerGuardianClient : IGuardianClient
         // Task.Run : le parcours des fichiers ne doit jamais tourner sur le thread de l'interface.
         ScanSummary summary = await Task.Run(() => _orchestrator.RunAsync(request, relay, ct), ct);
 
-        _scanFindings = summary.Findings.Select(ToThreat).ToList();
+        // Exclusions choisies par l'utilisateur (Paramètres) : les résultats dans ces dossiers ne sont pas affichés.
+        var kept = summary.Findings.Where(f => !_exclusions.IsExcluded(f.FilePath)).ToList();
+        _scanFindings = kept.Select(ToThreat).ToList();
         _lastScan = DateTime.Now;
 
         progress.Report(new ScanProgress(
             100, string.Empty,
             summary.FilesScanned + summary.FilesSkipped,
             summary.FilesScanned + summary.FilesSkipped,
-            summary.Findings.Count,
+            kept.Count,
             summary.FilesSkipped));
         return true;
     }

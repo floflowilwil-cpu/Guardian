@@ -1,12 +1,226 @@
-﻿<Window x:Class="Guardian.Desktop.MainWindow"
+<Window x:Class="Guardian.Desktop.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        xmlns:local="clr-namespace:Guardian.Desktop"
-        mc:Ignorable="d"
-        Title="MainWindow" Height="450" Width="800">
-    <Grid>
+        xmlns:loc="clr-namespace:Guardian.Desktop.Infrastructure"
+        xmlns:vm="clr-namespace:Guardian.Desktop.ViewModels"
+        xmlns:views="clr-namespace:Guardian.Desktop.Views"
+        Title="GUARDIAN — Sécurité Windows"
+        Icon="/Assets/guardian.ico"
+        Width="1360" Height="850" MinWidth="900" MinHeight="520"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource TextBrush}" FontFamily="Segoe UI">
 
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0"
+                      CornerRadius="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <!-- Raccourcis clavier : Ctrl+1..9 = onglets, Ctrl+virgule = Paramètres -->
+    <Window.InputBindings>
+        <KeyBinding Key="D1" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="0"/>
+        <KeyBinding Key="D2" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="1"/>
+        <KeyBinding Key="D3" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="2"/>
+        <KeyBinding Key="D4" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="3"/>
+        <KeyBinding Key="D5" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="4"/>
+        <KeyBinding Key="D6" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="5"/>
+        <KeyBinding Key="D7" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="6"/>
+        <KeyBinding Key="D8" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="7"/>
+        <KeyBinding Key="D9" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="8"/>
+        <KeyBinding Key="OemComma" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="-1"/>
+    </Window.InputBindings>
+
+    <Window.Resources>
+        <DataTemplate DataType="{x:Type vm:DashboardViewModel}"><views:DashboardView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:ScanViewModel}"><views:ScanView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:ProtectionViewModel}"><views:ProtectionView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:ThreatsViewModel}"><views:ThreatsView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:QuarantineViewModel}"><views:QuarantineView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:NetworkViewModel}"><views:NetworkView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:AssistantViewModel}"><views:AssistantView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SettingsViewModel}"><views:SettingsView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SystemViewModel}"><views:SystemView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:ReportsViewModel}"><views:ReportsView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:NotificationsViewModel}"><views:NotificationsView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SandboxViewModel}"><views:SandboxView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:PlaceholderViewModel}"><views:PlaceholderView/></DataTemplate>
+
+        <!-- Boutons de la barre de titre : visibles et cliquables dans la zone "caption" -->
+        <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource TitleBarButton}">
+            <Setter Property="Foreground" Value="#E6F1FF"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+        </Style>
+        <Style x:Key="CloseCaptionButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#E6F1FF"/>
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E81123"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="40"/>   <!-- barre de fenêtre -->
+            <RowDefinition x:Name="BannerRow" Height="112"/>  <!-- identité Guardian -->
+            <RowDefinition Height="*"/>    <!-- navigation + pages -->
+            <RowDefinition Height="36"/>   <!-- barre de statut -->
+        </Grid.RowDefinitions>
+
+        <!-- ===== Barre de fenêtre : logo, titre, − ☐ ✕ ===== -->
+        <Grid Grid.Row="0" Background="#050D1C">
+            <StackPanel Orientation="Horizontal" Margin="14,0" VerticalAlignment="Center">
+                <Image Source="/Assets/guardian-logo.png" Width="22" Height="22"
+                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock Text="{loc:Loc 'GUARDIAN'}" FontWeight="Bold" FontSize="12" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock Text="{loc:Loc '•  Votre allié sécurité sur Windows'}" Foreground="{DynamicResource MutedBrush}"
+                           FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimize" ToolTip="{loc:Loc 'Réduire'}" AutomationProperties.Name="Réduire"/>
+                <Button x:Name="MaxRestoreButton" Style="{StaticResource CaptionButton}" Content="&#xE922;"
+                        Click="OnMaximizeRestore" ToolTip="{loc:Loc 'Agrandir'}" AutomationProperties.Name="Agrandir"/>
+                <Button Style="{StaticResource CloseCaptionButton}" Content="&#xE8BB;" Click="OnClose" ToolTip="{loc:Loc 'Fermer'}" AutomationProperties.Name="Fermer"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- ===== Identité visuelle Guardian ===== -->
+        <Border x:Name="BannerBorder" Grid.Row="1" Background="#07162D" BorderBrush="#173B69" BorderThickness="0,0,0,1" Padding="26,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Image x:Name="BannerShield" Source="/Assets/shield.png" Height="88" VerticalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform"/>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="18,0,0,0">
+                    <TextBlock Text="{loc:Loc 'GUARDIAN'}" FontSize="32" FontWeight="Bold" Foreground="#EAF5FF"/>
+                    <TextBlock Text="{loc:Loc 'Détecter. Protéger. Réagir.'}" FontSize="16" FontWeight="SemiBold" Foreground="#42D5FF" Margin="1,0,0,3"/>
+                    <TextBlock Text="{loc:Loc 'Une sécurité complète, intelligente et transparente.'}" FontSize="12" Foreground="#A8C6E8"/>
+                </StackPanel>
+                <UniformGrid Grid.Column="2" Rows="1" VerticalAlignment="Center" MinWidth="420">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="&#xE9CE;" Style="{StaticResource Glyph}" FontSize="24" Foreground="#38BDF8" HorizontalAlignment="Center"/>
+                        <TextBlock Text="{loc:Loc 'IA locale'}" FontSize="10" Foreground="#C6DDF5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="&#xE72E;" Style="{StaticResource Glyph}" FontSize="24" Foreground="#FB923C" HorizontalAlignment="Center"/>
+                        <TextBlock Text="{loc:Loc 'Protection'}" FontSize="10" Foreground="#C6DDF5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="&#xE8B7;" Style="{StaticResource Glyph}" FontSize="24" Foreground="#A78BFA" HorizontalAlignment="Center"/>
+                        <TextBlock Text="{loc:Loc 'Sandbox'}" FontSize="10" Foreground="#C6DDF5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="&#xE9D9;" Style="{StaticResource Glyph}" FontSize="24" Foreground="#F472B6" HorizontalAlignment="Center"/>
+                        <TextBlock Text="{loc:Loc 'Rapports'}" FontSize="10" Foreground="#C6DDF5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="&#xE72C;" Style="{StaticResource Glyph}" FontSize="24" Foreground="#34D399" HorizontalAlignment="Center"/>
+                        <TextBlock Text="{loc:Loc 'Mises à jour'}" FontSize="10" Foreground="#C6DDF5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </UniformGrid>
+            </Grid>
+        </Border>
+
+        <!-- ===== Navigation + pages ===== -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="230"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Navigation latérale (sans le bloc "GUARDIAN" coupé) -->
+            <Border Grid.Column="0" Background="#07152B" BorderBrush="#1A3A62" BorderThickness="0,0,1,0">
+                <DockPanel LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Top" Margin="17,18,12,12">
+                        <TextBlock Text="{loc:Loc 'ESPACE DE SÉCURITÉ'}" FontSize="9" FontWeight="Bold" Foreground="#5F8FB9"/>
+                        <TextBlock Text="{loc:Loc 'Navigation'}" FontSize="19" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                    </StackPanel>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding Items}" Margin="0,0,0,10">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource NavButton}" AutomationProperties.Name="{Binding Title}"
+                                            Command="{Binding DataContext.NavigateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            CommandParameter="{Binding}">
+                                        <Border x:Name="Row" CornerRadius="8" Padding="12,10"
+                                                Background="Transparent" BorderBrush="Transparent" BorderThickness="3,0,0,0">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Glyph}" Style="{StaticResource Glyph}"
+                                                           Width="28" FontSize="17" Foreground="{Binding IconColor}"/>
+                                                <TextBlock x:Name="Label" Text="{Binding Title}" FontSize="13"
+                                                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                                                <Border Background="#FF5368" CornerRadius="9" MinWidth="18" Height="18" Padding="5,0"
+                                                        Margin="8,0,0,0" VerticalAlignment="Center"
+                                                        Visibility="{Binding HasBadge, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="{Binding Badge}" FontSize="10" FontWeight="Bold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                            </StackPanel>
+                                        </Border>
+                                    </Button>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                            <Setter TargetName="Row" Property="Background" Value="#123B69"/>
+                                            <Setter TargetName="Row" Property="BorderBrush" Value="#39D8FF"/>
+                                            <Setter TargetName="Label" Property="Foreground" Value="#F2F8FF"/>
+                                            <Setter TargetName="Label" Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <!-- Zone de page -->
+            <Border Grid.Column="1">
+                <Border.Background>
+                    <RadialGradientBrush Center="0.8,0.1" RadiusX="0.95" RadiusY="0.95">
+                        <GradientStop Color="#2A1259C8" Offset="0"/>
+                        <GradientStop Color="#001259C8" Offset="1"/>
+                    </RadialGradientBrush>
+                </Border.Background>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="26,22,26,24">
+                    <ContentControl Content="{Binding CurrentPage}"/>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- ===== Barre de statut ===== -->
+        <Border Grid.Row="3" Background="#050D1C" BorderBrush="#173B69" BorderThickness="0,1,0,0" Padding="22,0">
+            <Grid VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="&#xE72E;" Style="{StaticResource Glyph}" FontSize="13" Foreground="#FB923C" Margin="0,0,7,0"/>
+                    <TextBlock Text="{loc:Loc 'Une protection complète'}" FontSize="10" Foreground="#BFD7F0" VerticalAlignment="Center"/>
+                    <TextBlock Text="&#xE945;" Style="{StaticResource Glyph}" FontSize="13" Foreground="#FBBF24" Margin="28,0,7,0"/>
+                    <TextBlock Text="{loc:Loc 'Des performances optimisées'}" FontSize="10" Foreground="#BFD7F0" VerticalAlignment="Center"/>
+                    <TextBlock Text="&#xE7B3;" Style="{StaticResource Glyph}" FontSize="13" Foreground="#34D399" Margin="28,0,7,0"/>
+                    <TextBlock Text="{loc:Loc 'Votre vie privée respectée'}" FontSize="10" Foreground="#BFD7F0" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock Text="{loc:Loc 'Compatible Windows 10 / 11'}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                           FontSize="10" Foreground="#7FA6CC"/>
+            </Grid>
+        </Border>
     </Grid>
 </Window>

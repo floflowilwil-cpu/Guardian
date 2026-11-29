@@ -1,7 +1,10 @@
-using Guardian.Service;
+using Guardian.Service.Hosting;
+using Guardian.Service.Storage;
 
 var builder = Host.CreateApplicationBuilder(args);
-builder.Services.AddHostedService<Worker>();
+builder.UseGuardianWindowsService();
+builder.Services.AddGuardianServiceCore(builder.Configuration);
+builder.Services.AddGuardianDataStorage();
 
-var host = builder.Build();
-host.Run();
+using var host = builder.Build();
+await host.RunAsync();

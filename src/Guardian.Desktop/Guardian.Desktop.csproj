@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -6,6 +6,21 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets\guardian.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Guardian.Contracts\Guardian.Contracts.csproj" />
+    <ProjectReference Include="..\Guardian.Core\Guardian.Core.csproj" />
+    <ProjectReference Include="..\Guardian.Scanner\Guardian.Scanner.csproj" />
+    <ProjectReference Include="..\Guardian.Quarantine\Guardian.Quarantine.csproj" />
+    <ProjectReference Include="..\Guardian.Sandbox\Guardian.Sandbox.csproj" />
+    <ProjectReference Include="..\Guardian.Signatures\Guardian.Signatures.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\*.png" />
+    <Resource Include="Assets\guardian.ico" />
+  </ItemGroup>
 
 </Project>

@@ -279,6 +279,21 @@ public sealed class Loc : INotifyPropertyChanged
         ["État de la protection"] = "Protection status",
         ["État non lisible sans droits élevés."] = "State cannot be read without elevated rights.",
         ["Événements récents"] = "Recent events",
+        ["Notifications"] = "Notifications",
+        ["Tout marquer comme lu"] = "Mark all as read",
+        ["Effacer"] = "Clear",
+        ["Aucune notification."] = "No notifications.",
+        ["Cliquez sur une notification pour la marquer comme lue."] = "Click a notification to mark it as read.",
+        ["{0} non lue(s) sur {1}"] = "{0} unread of {1}",
+        ["État de la protection"] = "Protection status",
+        ["La protection est opérationnelle."] = "Protection is operational.",
+        ["La protection est dégradée."] = "Protection is degraded.",
+        ["Des définitions sont obsolètes."] = "Definitions are out of date.",
+        ["Le service Guardian est arrêté."] = "The Guardian service is stopped.",
+        ["L'état de la protection est inconnu."] = "Protection status is unknown.",
+        ["Nouvelle menace détectée"] = "New threat detected",
+        ["Menaces en attente"] = "Threats pending",
+        ["{0} menace(s) en attente d'examen."] = "{0} threat(s) awaiting review.",
     };
 }
 

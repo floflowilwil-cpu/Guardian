@@ -27,6 +27,7 @@
         <DataTemplate DataType="{x:Type vm:SettingsViewModel}"><views:SettingsView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:SystemViewModel}"><views:SystemView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:ReportsViewModel}"><views:ReportsView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:NotificationsViewModel}"><views:NotificationsView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:PlaceholderViewModel}"><views:PlaceholderView/></DataTemplate>
 
         <!-- Boutons de la barre de titre : visibles et cliquables dans la zone "caption" -->
@@ -153,6 +154,12 @@
                                                            Width="28" FontSize="17" Foreground="{Binding IconColor}"/>
                                                 <TextBlock x:Name="Label" Text="{Binding Title}" FontSize="13"
                                                            Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                                                <Border Background="#FF5368" CornerRadius="9" MinWidth="18" Height="18" Padding="5,0"
+                                                        Margin="8,0,0,0" VerticalAlignment="Center"
+                                                        Visibility="{Binding HasBadge, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="{Binding Badge}" FontSize="10" FontWeight="Bold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
                                             </StackPanel>
                                         </Border>
                                     </Button>

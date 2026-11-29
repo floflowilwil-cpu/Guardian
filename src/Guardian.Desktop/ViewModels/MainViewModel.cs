@@ -1,6 +1,7 @@
 ﻿using System.Collections.ObjectModel;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Guardian.Core.Notifications;
 using Guardian.Desktop.Infrastructure;
 using Guardian.Desktop.Models;
 using Guardian.Desktop.Services;
@@ -10,6 +11,7 @@ namespace Guardian.Desktop.ViewModels;
 public sealed class NavItem : ObservableObject
 {
     private bool _isSelected;
+    private int _badge;
 
     private readonly string _titleKey;
 
@@ -32,6 +34,21 @@ public sealed class NavItem : ObservableObject
     public IPage Page { get; }
 
     public bool IsSelected { get => _isSelected; set => Set(ref _isSelected, value); }
+
+    /// <summary>Nombre affiché dans la pastille de l'onglet (0 = pas de pastille).</summary>
+    public int Badge
+    {
+        get => _badge;
+        set
+        {
+            if (Set(ref _badge, value))
+            {
+                Raise(nameof(HasBadge));
+            }
+        }
+    }
+
+    public bool HasBadge => _badge > 0;
 }
 
 public sealed class MainViewModel : ObservableObject
@@ -58,6 +75,8 @@ public sealed class MainViewModel : ObservableObject
             }
         });
 
+        var notifications = new NotificationsViewModel(new InMemoryNotificationService());
+
         Items =
         [
             new("Accueil", "\uE80F", "#38BDF8", dashboard),
@@ -68,9 +87,14 @@ public sealed class MainViewModel : ObservableObject
             new("Réseau", "\uE774", "#22D3EE", new NetworkViewModel()),
             new("Système", "\uE770", "#60A5FA", new SystemViewModel()),
             new("Rapports", "\uE9D9", "#F472B6", new ReportsViewModel(ScanHistoryStore.Default, () => Navigate(ScanPage))),
+            new("Notifications", "\uE7E7", "#FACC15", notifications),
             new("IA Assistant", "\uE8BD", "#C084FC", new AssistantViewModel(client)),
             new("Paramètres", "\uE713", "#38BDF8", new SettingsViewModel()),
         ];
+
+        Notifications = notifications;
+        var notificationsItem = Items.First(i => ReferenceEquals(i.Page, notifications));
+        notifications.UnreadChanged += count => notificationsItem.Badge = count;
 
         NavigateCommand = new RelayCommand(p =>
         {
@@ -97,6 +121,8 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<NavItem> Items { get; }
 
     public ScanViewModel ScanPage { get; }
+
+    public NotificationsViewModel Notifications { get; }
 
     public ICommand NavigateCommand { get; }
 

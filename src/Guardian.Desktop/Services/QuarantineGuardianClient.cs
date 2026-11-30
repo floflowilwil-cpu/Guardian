@@ -145,6 +145,9 @@ public sealed class QuarantineGuardianClient : IGuardianClient
     public Task<string?> AskAssistantAsync(string prompt, CancellationToken ct = default) =>
         _inner.AskAssistantAsync(prompt, ct);
 
+    public Task<IReadOnlyList<ActivityEvent>> GetRecentActivityAsync(int maxCount, CancellationToken ct = default) =>
+        _inner.GetRecentActivityAsync(maxCount, ct);
+
     private async Task<bool> RunForEachAsync(IEnumerable<Guid> ids, Func<IQuarantineService, Guid, Task> action, string context)
     {
         _lastError = null;

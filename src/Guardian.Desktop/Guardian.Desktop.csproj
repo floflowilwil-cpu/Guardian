@@ -16,6 +16,7 @@
     <ProjectReference Include="..\Guardian.Quarantine\Guardian.Quarantine.csproj" />
     <ProjectReference Include="..\Guardian.Sandbox\Guardian.Sandbox.csproj" />
     <ProjectReference Include="..\Guardian.Signatures\Guardian.Signatures.csproj" />
+    <ProjectReference Include="..\Guardian.AI\Guardian.AI.csproj" />
   </ItemGroup>
 
   <ItemGroup>

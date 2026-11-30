@@ -6,6 +6,7 @@ using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Sandbox;
 using Guardian.Desktop.Infrastructure;
 using Guardian.Desktop.Models;
+using Guardian.Desktop.Services;
 using Microsoft.Win32;
 
 namespace Guardian.Desktop.ViewModels;
@@ -20,7 +21,15 @@ public sealed record SandboxObservationRow(string Kind, string Description, Stat
 /// </summary>
 public sealed class SandboxViewModel : ObservableObject, IPage
 {
+    private const long MaxAiFileBytes = 100L * 1024 * 1024;
+
     private readonly ISandboxOrchestrator _orchestrator;
+    private readonly IStaticAiAnalyzer? _staticAi;
+    private bool _isAiAvailable;
+    private string _aiStatus = string.Empty;
+    private bool _hasAiResult;
+    private string _aiScoreText = string.Empty;
+    private string _aiMessage = string.Empty;
     private bool _isAvailable;
     private string _statusMessage = string.Empty;
     private StatusTone _tone = StatusTone.Neutral;
@@ -31,9 +40,11 @@ public sealed class SandboxViewModel : ObservableObject, IPage
     private string _resultVerdict = string.Empty;
     private string _resultSummary = string.Empty;
 
-    public SandboxViewModel(ISandboxOrchestrator orchestrator)
+    public SandboxViewModel(ISandboxOrchestrator orchestrator, IStaticAiAnalyzer? staticAi = null)
     {
         _orchestrator = orchestrator;
+        _staticAi = staticAi;
+        AnalyzeAiCommand = new AsyncRelayCommand(AnalyzeAiAsync, () => SelectedFile is not null && IsAiAvailable && !IsBusy);
         PickFileCommand = new RelayCommand(PickFile, () => !IsBusy);
         AnalyzeCommand = new AsyncRelayCommand(AnalyzeAsync, () => SelectedFile is not null && !IsBusy);
         BuildLimits();
@@ -42,13 +53,29 @@ public sealed class SandboxViewModel : ObservableObject, IPage
             BuildLimits();
             Raise(nameof(StatusTitle));
             Raise(nameof(SelectedFileLabel));
+            Raise(nameof(AiCaveat));
         };
         _ = RefreshAvailabilityAsync();
+        _ = RefreshAiStatusAsync();
     }
 
     public ICommand PickFileCommand { get; }
 
     public ICommand AnalyzeCommand { get; }
+
+    public ICommand AnalyzeAiCommand { get; }
+
+    public bool IsAiAvailable { get => _isAiAvailable; private set => Set(ref _isAiAvailable, value); }
+
+    public string AiStatus { get => _aiStatus; private set => Set(ref _aiStatus, value); }
+
+    public bool HasAiResult { get => _hasAiResult; private set => Set(ref _hasAiResult, value); }
+
+    public string AiScoreText { get => _aiScoreText; private set => Set(ref _aiScoreText, value); }
+
+    public string AiMessage { get => _aiMessage; private set => Set(ref _aiMessage, value); }
+
+    public string AiCaveat => Loc.T("Score brut non calibré : ce n'est pas une probabilité et il ne déclenche aucune action. Un score élevé est un indice à confirmer, pas une preuve.");
 
     public ObservableCollection<SandboxLimitRow> Limits { get; } = new();
 
@@ -90,6 +117,68 @@ public sealed class SandboxViewModel : ObservableObject, IPage
     {
     }
 
+    private async Task RefreshAiStatusAsync()
+    {
+        var ai = _staticAi;
+        if (ai is null)
+        {
+            IsAiAvailable = false;
+            AiStatus = Loc.T("Analyse IA non configurée.");
+            return;
+        }
+
+        try
+        {
+            // Le chargement du modèle peut être long : on le fait hors du thread de l'interface.
+            var (available, message) = await Task.Run(() => (ai.IsAvailable, ai.StatusMessage));
+            IsAiAvailable = available;
+            AiStatus = message;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write(ex, "État du modèle IA");
+            IsAiAvailable = false;
+            AiStatus = Loc.T("Le modèle IA n'a pas pu être chargé.");
+        }
+    }
+
+    private async Task AnalyzeAiAsync()
+    {
+        var file = SelectedFile;
+        var ai = _staticAi;
+        if (file is null || ai is null)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        HasAiResult = false;
+        try
+        {
+            if (new FileInfo(file).Length > MaxAiFileBytes)
+            {
+                AiScoreText = string.Empty;
+                AiMessage = Loc.T("Fichier trop volumineux pour l'analyse IA (100 Mo maximum).");
+                return;
+            }
+
+            var result = await Task.Run(() => ai.AnalyzeAsync(file));
+            AiScoreText = string.Format(CultureInfo.CurrentCulture, Loc.T("Score brut du modèle : {0:0.00} sur 1"), result.RawScore);
+            AiMessage = string.Format(CultureInfo.CurrentCulture, Loc.T("Modèle : {0}"), result.ModelVersion);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write(ex, "Analyse IA statique");
+            AiScoreText = string.Empty;
+            AiMessage = Loc.T("Ce fichier n'a pas pu être analysé (seuls les exécutables Windows sont pris en charge).");
+        }
+        finally
+        {
+            HasAiResult = true;
+            IsBusy = false;
+        }
+    }
+
     private void BuildLimits()
     {
         var l = SandboxLimits.Default;
@@ -127,6 +216,7 @@ public sealed class SandboxViewModel : ObservableObject, IPage
         {
             SelectedFile = dialog.FileName;
             HasResult = false;
+            HasAiResult = false;
         }
     }
 

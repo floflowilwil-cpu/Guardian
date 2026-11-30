@@ -1,0 +1,63 @@
+<UserControl x:Class="Guardian.Desktop.Views.TimelineView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:Guardian.Desktop.Infrastructure">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
+            <TextBlock Text="&#xE81C;" Style="{StaticResource Glyph}" FontSize="28" Foreground="#818CF8"
+                       Margin="0,0,12,0" VerticalAlignment="Center"/>
+            <TextBlock Text="{loc:Loc 'Chronologie'}" Style="{StaticResource PageTitle}" Margin="0" VerticalAlignment="Center"/>
+        </StackPanel>
+
+        <ListBox Grid.Row="1" Style="{StaticResource PlainListBox}" SelectedIndex="{Binding FilterIndex, Mode=TwoWay}"
+                 Margin="0,8,0,14" AutomationProperties.Name="Filtrer la chronologie">
+            <ListBox.ItemsPanel>
+                <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+            <ListBoxItem Content="{loc:Loc 'Tout'}" Padding="14,5" Margin="0,0,8,0"/>
+            <ListBoxItem Content="{loc:Loc 'Menaces'}" Padding="14,5" Margin="0,0,8,0"/>
+            <ListBoxItem Content="{loc:Loc 'Analyses'}" Padding="14,5" Margin="0,0,8,0"/>
+            <ListBoxItem Content="{loc:Loc 'Alertes'}" Padding="14,5" Margin="0,0,8,0"/>
+            <ListBoxItem Content="{loc:Loc 'Actions'}" Padding="14,5"/>
+        </ListBox>
+
+        <Border Grid.Row="2" Style="{StaticResource Card}" VerticalAlignment="Top">
+            <StackPanel>
+                <TextBlock Text="{loc:Loc 'Aucun événement à afficher.'}" Style="{StaticResource MutedText}"
+                           Visibility="{Binding HasRows, Converter={StaticResource InverseBoolToVisibility}}"/>
+                <ItemsControl ItemsSource="{Binding Rows}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Margin="0,0,0,8" Padding="12,10" CornerRadius="8" Background="{DynamicResource CardAltBrush}"
+                                    BorderThickness="3,0,0,0" BorderBrush="{Binding AccentColor}"
+                                    AutomationProperties.Name="{Binding Title}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Glyph}" Style="{StaticResource Glyph}" FontSize="18"
+                                               Foreground="{Binding AccentColor}" Margin="0,0,12,0" VerticalAlignment="Top"/>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource MutedText}"
+                                                   TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="2" Text="{Binding WhenText}" Style="{StaticResource MutedText}"
+                                               VerticalAlignment="Top" Margin="12,0,0,0"/>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

@@ -7,8 +7,11 @@ namespace Guardian.Desktop.Tests;
 
 public sealed class NotificationsViewModelTests
 {
-    private static GuardianSnapshot Snapshot(ProtectionState state, params ThreatItem[] threats) => new(
-        state, false, false, false,
+    private static GuardianSnapshot Snapshot(ProtectionState state, params ThreatItem[] threats) =>
+        Snapshot(state, true, threats);
+
+    private static GuardianSnapshot Snapshot(ProtectionState state, bool definitionsUpToDate, params ThreatItem[] threats) => new(
+        state, true, definitionsUpToDate, true,
         Array.Empty<EngineStatus>(), threats, 0,
         Array.Empty<QuarantineItem>(), 0, 0, 0,
         Array.Empty<NetworkDestination>(), null);
@@ -89,5 +92,29 @@ public sealed class NotificationsViewModelTests
         vm.ClearCommand.Execute(null);
         Assert.Empty(vm.Items);
         Assert.False(vm.HasItems);
+    }
+
+    [Fact]
+    public void OutdatedDefinitionsAtStartup_ArePublishedOnce()
+    {
+        var vm = new NotificationsViewModel(new InMemoryNotificationService());
+
+        vm.Apply(Snapshot(ProtectionState.Healthy, definitionsUpToDate: false));
+        vm.Apply(Snapshot(ProtectionState.Healthy, definitionsUpToDate: false));
+
+        var item = Assert.Single(vm.Items);
+        Assert.Equal(EventSeverity.Medium, item.Severity);
+    }
+
+    [Fact]
+    public void DefinitionsBecomingOutdated_ArePublished_ButNotWhenStateIsAlreadyOutOfDate()
+    {
+        var vm = new NotificationsViewModel(new InMemoryNotificationService());
+        vm.Apply(Snapshot(ProtectionState.Healthy));
+
+        vm.Apply(Snapshot(ProtectionState.OutOfDate, definitionsUpToDate: false));
+
+        // Un seul message : celui du changement d'état, pas un doublon « définitions ».
+        Assert.Single(vm.Items);
     }
 }

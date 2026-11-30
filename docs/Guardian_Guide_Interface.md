@@ -23,10 +23,11 @@ Ce guide décrit les écrans de `Guardian.Desktop`, les parcours principaux, les
 | Protection | État des modules de protection | |
 | Menaces | Liste des détections, détails, mise en quarantaine | |
 | Quarantaine | Restaurer ou supprimer un élément | La restauration ne remplace jamais un fichier existant |
-| Sandbox | Disponibilité de l'analyse dynamique, limites, analyse d'un fichier | Indisponible tant qu'Hyper-V n'est pas utilisable ; le fichier n'est jamais exécuté sur le poste |
+| Sandbox | Disponibilité de l'analyse dynamique, limites, analyse d'un fichier, analyse statique par IA | Sandbox indisponible tant qu'Hyper-V n'est pas utilisable ; le fichier n'est jamais exécuté sur le poste |
 | Réseau | Connexions actives et suspectes | Données réelles dépendantes de `Guardian.Network` (non livré) |
 | Système | Aperçu du système | |
 | Rapports | Historique des analyses, export CSV / HTML | Ne contient que des compteurs, aucun chemin |
+| Chronologie | Analyses, menaces, alertes et actions du service, du plus récent au plus ancien, avec filtres | Les actions viennent du journal d'audit du service (rafraîchi toutes les 30 s) ; aucun chemin de fichier ni nom d'utilisateur n'est affiché |
 | Notifications | Historique des alertes, marquage lu / non lu | Le mode silencieux ne compte que les gravités moyennes et plus |
 | IA Assistant | Questions à l'assistant local | |
 | Paramètres | Thème, langue, mode silencieux, mode hors ligne, exclusions, analyse planifiée, état des moteurs | |
@@ -60,15 +61,35 @@ Ce guide décrit les écrans de `Guardian.Desktop`, les parcours principaux, les
 - **Langues** : français et anglais, changement immédiat sans redémarrage.
 - **Couleur** : un état n'est jamais indiqué par la couleur seule ; il est toujours accompagné d'un libellé ou d'une icône.
 
-## 6. Limites connues
+## 6. Branchements aux autres modules
+
+| Fonction de l'interface | Module branché | Comportement si absent |
+|---|---|---|
+| Assistant IA | Service, commande IPC `AskAssistant` (John, Florent) | Service arrêté : assistant de repli en mode démo (signalé) ; service présent mais assistant indisponible : message explicite |
+| Chronologie (actions) | Service, commande IPC `GetAuditEvents` (John) | Liste vide |
+| Base de signatures | `SignatureProviderLoader` (Iness) | Signatures intégrées seulement : journal + « définitions obsolètes » + notification |
+| Analyse statique par IA | `EmberV2ScanService` (Florent) | Modèle absent : message clair, bouton inactif |
+
+Emplacements des fichiers (surchargeables pour les tests) :
+
+| Fichier | Emplacement par défaut | Variable d'environnement |
+|---|---|---|
+| Base de signatures | `%ProgramData%\Guardian\signatures\guardian-signatures.json` | `GUARDIAN_SIGNATURES` |
+| Modèle EMBER v2 | `%ProgramData%\Guardian\models\guardian-ember-v2.onnx` | `GUARDIAN_EMBER_MODEL` |
+
+Le score de l'analyse IA est un **score brut non calibré** : il n'est jamais présenté comme une probabilité et ne déclenche aucune action.
+
+## 7. Limites connues
 
 - Le graphe de relations des menaces n'est pas disponible (dépend du module IA).
+- La mise à jour signée (`Guardian.Updater`) n'est pas branchée : le noyau de vérification existe, pas encore le téléchargement.
+- La quarantaine passe encore par le client local ; la bascule vers les commandes IPC du service reste à valider avec John.
 - La vue Réseau n'affiche de vraies données qu'après livraison de `Guardian.Network`.
 - Les exclusions sont appliquées à l'affichage des résultats ; l'application côté moteur de scan et leur audit relèvent du module Scanner.
 - La planification ne s'exécute que lorsque l'application est ouverte.
 
-## 7. Tests
+## 8. Tests
 
-- Logique d'interface : `tests/Guardian.Desktop.Tests` (exclusions, planification, notifications).
+- Logique d'interface : `tests/Guardian.Desktop.Tests` (exclusions, planification, notifications, chronologie, signatures, modèle IA).
 - Service de notifications : `tests/Guardian.UnitTests/Notifications`.
 - Vérification manuelle recommandée avant la démo : parcours du §3, navigation au clavier du §4, bascule clair / sombre et FR / EN.

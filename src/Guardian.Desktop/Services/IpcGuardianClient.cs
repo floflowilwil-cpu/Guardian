@@ -9,10 +9,13 @@ using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.System;
+using Guardian.Desktop.Infrastructure;
 using Guardian.Desktop.Models;
-using ContractAssistantResponse = Guardian.Contracts.AI.Models.AssistantResponse;
+using AssistantResponseDto = Guardian.Contracts.AI.Models.AssistantResponse;
+using AuditQuery = Guardian.Contracts.Data.EventQuery;
 using ContractQuarantineItem = Guardian.Contracts.Quarantine.QuarantineItem;
 using ContractVerdict = Guardian.Contracts.AI.Models.ThreatVerdict;
+using PagedAudit = Guardian.Contracts.Data.PagedResult<Guardian.Contracts.Common.AuditEventDto>;
 
 namespace Guardian.Desktop.Services;
 
@@ -24,6 +27,8 @@ namespace Guardian.Desktop.Services;
 /// </summary>
 public sealed class IpcGuardianClient : IGuardianClient
 {
+    private const int MaxAssistantQueryLength = 4000;
+    private static readonly TimeSpan AssistantRequestTimeout = TimeSpan.FromSeconds(30);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IGuardianClient _fallback;
@@ -344,51 +349,81 @@ public sealed class IpcGuardianClient : IGuardianClient
             return null;
         }
 
+        if (prompt.Length > MaxAssistantQueryLength)
+        {
+            return Loc.T("Votre question est trop longue (4 000 caractères maximum).");
+        }
+
         try
         {
-            var payloadJson = JsonSerializer.Serialize(
+            var payload = JsonSerializer.Serialize(
                 new IpcAskAssistantPayload(
                     Query: prompt.Trim(),
                     SessionId: _assistantSessionId,
                     IncludeRecentSignals: true),
                 JsonOptions);
 
-            var response = await SendCommandAsync(IpcCommandType.AskAssistant, payloadJson, ct).ConfigureAwait(false);
+            var response = await SendCommandAsync(IpcCommandType.AskAssistant, payload, ct, AssistantRequestTimeout)
+                .ConfigureAwait(false);
             _serviceConnected = true;
 
             if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
             {
-                return null;
+                return Loc.T("L'assistant local n'est pas disponible pour le moment.");
             }
 
-            var answer = JsonSerializer.Deserialize<ContractAssistantResponse>(response.PayloadJson, JsonOptions);
-            if (answer is null || string.IsNullOrWhiteSpace(answer.ResponseText))
-            {
-                return null;
-            }
-
-            if (answer.RecommendedActions.Count == 0)
-            {
-                return answer.ResponseText;
-            }
-
-            var sb = new StringBuilder(answer.ResponseText.TrimEnd());
-            sb.AppendLine();
-            sb.AppendLine();
-            sb.Append("Actions recommandées :");
-            foreach (var action in answer.RecommendedActions)
-            {
-                sb.AppendLine();
-                sb.Append("- ").Append(action);
-            }
-
-            return sb.ToString();
+            var answer = JsonSerializer.Deserialize<AssistantResponseDto>(response.PayloadJson, JsonOptions);
+            return answer is null || string.IsNullOrWhiteSpace(answer.ResponseText)
+                ? Loc.T("L'assistant local n'est pas disponible pour le moment.")
+                : FormatAssistantAnswer(answer);
         }
         catch (Exception ex) when (IsPipeUnavailable(ex, ct))
         {
+            // Service arrêté ou injoignable : on retombe sur l'assistant de repli (mode démo signalé par IsDemo).
             _serviceConnected = false;
-            return null;
+            return await _fallback.AskAssistantAsync(prompt, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ActivityEvent>> GetRecentActivityAsync(int maxCount, CancellationToken ct = default)
+    {
+        var query = new AuditQuery(Take: Math.Clamp(maxCount, 1, 200));
+        var page = await TrySendOptionalAsync<PagedAudit>(
+            IpcCommandType.GetAuditEvents,
+            JsonSerializer.Serialize(query, JsonOptions),
+            ct).ConfigureAwait(false);
+
+        if (page is null)
+        {
+            return await _fallback.GetRecentActivityAsync(maxCount, ct).ConfigureAwait(false);
+        }
+
+        // Seuls la catégorie, l'action et le résultat sont repris : ni l'acteur, ni la cible, ni les détails.
+        return page.Items
+            .Select(e => new ActivityEvent(e.TimestampUtc.ToLocalTime().DateTime, e.Category, e.Action, e.Succeeded))
+            .ToArray();
+    }
+
+    private static string FormatAssistantAnswer(AssistantResponseDto answer)
+    {
+        var text = new StringBuilder(answer.ResponseText.Trim());
+
+        if (answer.HasSecurityWarning && !string.IsNullOrWhiteSpace(answer.SecurityWarningDetail))
+        {
+            text.AppendLine().AppendLine().Append(Loc.T("Attention : ")).Append(answer.SecurityWarningDetail.Trim());
+        }
+
+        if (answer.RecommendedActions.Count > 0)
+        {
+            text.AppendLine().AppendLine().AppendLine(Loc.T("Actions recommandées :"));
+            foreach (var action in answer.RecommendedActions)
+            {
+                text.Append("• ").AppendLine(action);
+            }
+        }
+
+        return text.ToString().TrimEnd();
     }
 
     private async Task<T?> TrySendOptionalAsync<T>(
@@ -432,7 +467,8 @@ public sealed class IpcGuardianClient : IGuardianClient
     private async Task<IpcResponse> SendCommandAsync(
         IpcCommandType command,
         string? payloadJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? requestTimeout = null)
     {
         var request = new IpcRequest(
             ProtocolVersion: IpcProtocolConstants.ProtocolVersion,
@@ -454,7 +490,7 @@ public sealed class IpcGuardianClient : IGuardianClient
         await client.ConnectAsync(connectCts.Token).ConfigureAwait(false);
 
         using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        requestCts.CancelAfter(_requestTimeout);
+        requestCts.CancelAfter(requestTimeout ?? _requestTimeout);
 
         var requestBytes = JsonSerializer.SerializeToUtf8Bytes(request, JsonOptions);
         await WriteFrameAsync(client, requestBytes, requestCts.Token).ConfigureAwait(false);

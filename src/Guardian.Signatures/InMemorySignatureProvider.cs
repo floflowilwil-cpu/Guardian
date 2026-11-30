@@ -1,17 +1,21 @@
-﻿using Guardian.Contracts.Signatures;
+using Guardian.Contracts.Signatures;
 
 namespace Guardian.Signatures;
 
 /// <summary>
-/// Fournisseur de signatures en mémoire. Utile pour les tests et comme base
-/// avant le branchement sur la base SQLite.
+/// Fournisseur de signatures en mémoire, éventuellement chargé depuis un fichier
+/// (voir <see cref="SignatureDatabaseFile"/>).
 /// </summary>
-public sealed class InMemorySignatureProvider : ISignatureProvider
+public sealed class InMemorySignatureProvider : ISignatureProvider, ISignatureDatabaseInfoProvider
 {
     private readonly Dictionary<string, SignatureMatch> _bySha256 =
         new(StringComparer.OrdinalIgnoreCase);
 
-    public InMemorySignatureProvider(IEnumerable<SignatureMatch> signatures)
+    private readonly SignatureDatabaseInfo? _info;
+
+    public InMemorySignatureProvider(
+        IEnumerable<SignatureMatch> signatures,
+        SignatureDatabaseInfo? info = null)
     {
         ArgumentNullException.ThrowIfNull(signatures);
 
@@ -26,9 +30,19 @@ public sealed class InMemorySignatureProvider : ISignatureProvider
 
             _bySha256[signature.Sha256] = signature;
         }
+
+        _info = info;
     }
 
     public int Count => _bySha256.Count;
+
+    public static InMemorySignatureProvider FromDatabase(SignatureDatabase database)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+        return new InMemorySignatureProvider(database.Signatures, database.Info);
+    }
+
+    public SignatureDatabaseInfo? GetDatabaseInfo() => _info;
 
     public Task<SignatureMatch?> FindBySha256Async(
         string sha256,

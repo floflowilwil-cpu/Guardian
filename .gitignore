@@ -47,6 +47,10 @@ secrets/
 *.bak
 *.cache
 
+# Python
+__pycache__/
+*.py[cod]
+
 # OS
 Thumbs.db
 .DS_Store

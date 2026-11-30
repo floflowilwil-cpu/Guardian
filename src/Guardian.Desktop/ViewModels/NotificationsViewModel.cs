@@ -21,7 +21,8 @@ public sealed class NotificationItem : ObservableObject
         Message = dto.Message;
         Source = dto.Source;
         Severity = dto.Severity;
-        When = dto.CreatedAt.LocalDateTime.ToString("dd/MM HH:mm", CultureInfo.CurrentCulture);
+        CreatedAt = dto.CreatedAt.LocalDateTime;
+        When = CreatedAt.ToString("dd/MM HH:mm", CultureInfo.CurrentCulture);
         _isRead = dto.IsRead;
     }
 
@@ -34,6 +35,8 @@ public sealed class NotificationItem : ObservableObject
     public string Source { get; }
 
     public EventSeverity Severity { get; }
+
+    public DateTime CreatedAt { get; }
 
     public string When { get; }
 
@@ -75,6 +78,7 @@ public sealed class NotificationsViewModel : ObservableObject, IPage
     private readonly HashSet<Guid> _seenThreats = new();
     private ProtectionState _previousState = ProtectionState.Unknown;
     private bool _baselineDone;
+    private bool _previousDefinitionsUpToDate = true;
     private int _unreadCount;
 
     public NotificationsViewModel(INotificationService service)
@@ -134,6 +138,8 @@ public sealed class NotificationsViewModel : ObservableObject, IPage
                 PublishStateChange(s.State);
             }
 
+            CheckDefinitions(s, baseline: true);
+
             if (s.Threats.Count > 0)
             {
                 Publish(
@@ -151,12 +157,25 @@ public sealed class NotificationsViewModel : ObservableObject, IPage
             PublishStateChange(s.State);
         }
 
+        CheckDefinitions(s, baseline: false);
+
         foreach (var t in s.Threats)
         {
             if (_seenThreats.Add(t.Id))
             {
                 Publish(MapRisk(t.Risk), Loc.T("Nouvelle menace détectée"), t.Name);
             }
+        }
+    }
+
+    /// <summary>Signale une base de définitions non à jour (par exemple signatures intégrées seulement), sans doublon avec l'état « obsolète ».</summary>
+    private void CheckDefinitions(GuardianSnapshot s, bool baseline)
+    {
+        var changed = baseline || s.DefinitionsUpToDate != _previousDefinitionsUpToDate;
+        _previousDefinitionsUpToDate = s.DefinitionsUpToDate;
+        if (changed && !s.DefinitionsUpToDate && s.State != ProtectionState.OutOfDate)
+        {
+            Publish(EventSeverity.Medium, Loc.T("Définitions de sécurité"), Loc.T("Des définitions sont obsolètes."));
         }
     }
 

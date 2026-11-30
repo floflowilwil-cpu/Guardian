@@ -74,5 +74,26 @@
                 </StackPanel>
             </StackPanel>
         </Border>
+
+        <!-- Analyse statique par IA (module EMBER v2) -->
+        <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE8BD;" Style="{StaticResource Glyph}" FontSize="16" Foreground="#A78BFA" Margin="0,0,9,0"/>
+                    <TextBlock Text="{loc:Loc 'Analyse statique par IA'}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock Text="{loc:Loc 'Le modèle examine la structure d\'un exécutable Windows sans l\'exécuter. Utilise le fichier choisi ci-dessus.'}"
+                           Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="{Binding AiStatus}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                <Button Style="{StaticResource PrimaryButton}" Content="{loc:Loc 'Analyser avec l\'IA'}"
+                        Command="{Binding AnalyzeAiCommand}" HorizontalAlignment="Left" Margin="0,12,0,0"
+                        AutomationProperties.Name="Lancer l'analyse statique par IA"/>
+                <StackPanel Margin="0,14,0,0" Visibility="{Binding HasAiResult, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding AiScoreText}" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding AiMessage}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding AiCaveat}" Style="{StaticResource MutedText}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
     </StackPanel>
 </UserControl>

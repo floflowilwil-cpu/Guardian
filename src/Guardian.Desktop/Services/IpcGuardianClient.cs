@@ -1,14 +1,19 @@
 using System.Buffers.Binary;
 using System.IO;
 using System.IO.Pipes;
+using System.Text;
 using System.Text.Json;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.System;
+using Guardian.Desktop.Infrastructure;
 using Guardian.Desktop.Models;
+using AssistantResponseDto = Guardian.Contracts.AI.Models.AssistantResponse;
+using AuditQuery = Guardian.Contracts.Data.EventQuery;
 using ContractVerdict = Guardian.Contracts.AI.Models.ThreatVerdict;
+using PagedAudit = Guardian.Contracts.Data.PagedResult<Guardian.Contracts.Common.AuditEventDto>;
 
 namespace Guardian.Desktop.Services;
 
@@ -20,6 +25,8 @@ namespace Guardian.Desktop.Services;
 /// </summary>
 public sealed class IpcGuardianClient : IGuardianClient
 {
+    private const int MaxAssistantQueryLength = 4000;
+    private static readonly TimeSpan AssistantRequestTimeout = TimeSpan.FromSeconds(30);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IGuardianClient _fallback;
@@ -240,8 +247,80 @@ public sealed class IpcGuardianClient : IGuardianClient
         _fallback.DeleteAsync(ids, ct);
 
     /// <inheritdoc />
-    public Task<string?> AskAssistantAsync(string prompt, CancellationToken ct = default) =>
-        _fallback.AskAssistantAsync(prompt, ct);
+    public async Task<string?> AskAssistantAsync(string prompt, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            return null;
+        }
+
+        if (prompt.Length > MaxAssistantQueryLength)
+        {
+            return Loc.T("Votre question est trop longue (4 000 caractères maximum).");
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Serialize(new IpcAskAssistantPayload(prompt.Trim()), JsonOptions);
+            var response = await SendCommandAsync(IpcCommandType.AskAssistant, payload, ct, AssistantRequestTimeout)
+                .ConfigureAwait(false);
+            if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                return Loc.T("L'assistant local n'est pas disponible pour le moment.");
+            }
+
+            var answer = JsonSerializer.Deserialize<AssistantResponseDto>(response.PayloadJson, JsonOptions);
+            return answer is null
+                ? Loc.T("L'assistant local n'est pas disponible pour le moment.")
+                : FormatAssistantAnswer(answer);
+        }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            // Service arrêté ou injoignable : on retombe sur l'assistant de repli (mode démo signalé par IsDemo).
+            return await _fallback.AskAssistantAsync(prompt, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ActivityEvent>> GetRecentActivityAsync(int maxCount, CancellationToken ct = default)
+    {
+        var query = new AuditQuery(Take: Math.Clamp(maxCount, 1, 200));
+        var page = await TrySendOptionalAsync<PagedAudit>(
+            IpcCommandType.GetAuditEvents,
+            JsonSerializer.Serialize(query, JsonOptions),
+            ct).ConfigureAwait(false);
+
+        if (page is null)
+        {
+            return await _fallback.GetRecentActivityAsync(maxCount, ct).ConfigureAwait(false);
+        }
+
+        // Seuls la catégorie, l'action et le résultat sont repris : ni l'acteur, ni la cible, ni les détails.
+        return page.Items
+            .Select(e => new ActivityEvent(e.TimestampUtc.ToLocalTime().DateTime, e.Category, e.Action, e.Succeeded))
+            .ToArray();
+    }
+
+    private static string FormatAssistantAnswer(AssistantResponseDto answer)
+    {
+        var text = new StringBuilder(answer.ResponseText.Trim());
+
+        if (answer.HasSecurityWarning && !string.IsNullOrWhiteSpace(answer.SecurityWarningDetail))
+        {
+            text.AppendLine().AppendLine().Append(Loc.T("Attention : ")).Append(answer.SecurityWarningDetail.Trim());
+        }
+
+        if (answer.RecommendedActions.Count > 0)
+        {
+            text.AppendLine().AppendLine().AppendLine(Loc.T("Actions recommandées :"));
+            foreach (var action in answer.RecommendedActions)
+            {
+                text.Append("• ").AppendLine(action);
+            }
+        }
+
+        return text.ToString().TrimEnd();
+    }
 
     private async Task<T?> TrySendOptionalAsync<T>(
         IpcCommandType command,
@@ -284,7 +363,8 @@ public sealed class IpcGuardianClient : IGuardianClient
     private async Task<IpcResponse> SendCommandAsync(
         IpcCommandType command,
         string? payloadJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? requestTimeout = null)
     {
         var request = new IpcRequest(
             ProtocolVersion: IpcProtocolConstants.ProtocolVersion,
@@ -306,7 +386,7 @@ public sealed class IpcGuardianClient : IGuardianClient
         await client.ConnectAsync(connectCts.Token).ConfigureAwait(false);
 
         using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        requestCts.CancelAfter(_requestTimeout);
+        requestCts.CancelAfter(requestTimeout ?? _requestTimeout);
 
         var requestBytes = JsonSerializer.SerializeToUtf8Bytes(request, JsonOptions);
         await WriteFrameAsync(client, requestBytes, requestCts.Token).ConfigureAwait(false);

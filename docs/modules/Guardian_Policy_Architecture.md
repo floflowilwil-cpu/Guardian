@@ -1,7 +1,7 @@
 # Guardian.Policy — Moteur de Décisions et Garde-fous (§10)
 
-**Module :** `Guardian.Policy`  
-**Responsable :** Développeur 3 & Développeur 4 (Florent + John)  
+**Module :** `Guardian.Policy`<br>
+**Responsable :** Développeur 3 & Développeur 4 (Florent + John)<br>
 **Cible :** .NET 10 (`net10.0`)
 
 Ce module implémente le moteur central de décision `IPolicyEngine` (`GuardianPolicyEngine`), garantissant la séparation stricte entre l'évaluation technique (scanner, heuristiques, IA, comportement) et l'exécution effective d'une action de remédiation par `Guardian.Service`.

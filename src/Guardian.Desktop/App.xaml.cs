@@ -34,7 +34,7 @@ public partial class App : Application
 
         // Branchement principal sur Guardian.Service via IPC Named Pipes authentifié (Guardian.Service.Ipc.v1) :
         // scan, menaces persistées, quarantaine chiffrée, posture Windows, télémétrie et assistant IA local,
-        // avec repli local uniquement pour les modules pas encore exposés via IPC.
+        // opérations IA/réseau/mise à jour, et repli local réservé aux fonctions non exposées et à la démonstration.
         IGuardianClient client = new IpcGuardianClient(
             new ScannerGuardianClient(new DemoGuardianClient()));
 

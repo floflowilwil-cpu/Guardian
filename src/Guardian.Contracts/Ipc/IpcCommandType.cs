@@ -118,8 +118,24 @@ public enum IpcCommandType
     /// </summary>
     GetAuditEvents = 21,
 
-    /// <summary>
-    /// Récupère l'état courant du moteur de politiques (niveau d'autonomie, disjoncteur et compteurs).
-    /// </summary>
-    GetPolicyStatus = 22
+    /// <summary>Récupère l'état courant du moteur de politiques.</summary>
+    GetPolicyStatus = 22,
+
+    /// <summary>Analyse un fichier avec EMBER v2 sans déclencher d'action automatique.</summary>
+    AnalyzeEmberFile = 23,
+
+    /// <summary>Retourne l'inventaire TCP actif observé par le service.</summary>
+    GetActiveNetworkConnections = 24,
+
+    /// <summary>Construit un graphe à partir des signaux récents observés par le service.</summary>
+    CorrelateRecentSignals = 25,
+
+    /// <summary>Vérifie le manifeste signé configuré et liste les composants disponibles.</summary>
+    CheckForUpdates = 26,
+
+    /// <summary>Télécharge un composant référencé dans le manifeste signé vers la zone de staging.</summary>
+    DownloadUpdate = 27,
+
+    /// <summary>Retourne l'état d'un téléchargement de mise à jour asynchrone.</summary>
+    GetUpdateDownloadJob = 28
 }

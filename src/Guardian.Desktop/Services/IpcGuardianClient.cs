@@ -7,6 +7,7 @@ using Guardian.Contracts.Common;
 using Guardian.Contracts.Data;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
+using Guardian.Contracts.Network;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.System;
 using Guardian.Desktop.Infrastructure;
@@ -105,6 +106,10 @@ public sealed class IpcGuardianClient : IGuardianClient
             IpcCommandType.GetRecentSystemEvents,
             JsonSerializer.Serialize(50, JsonOptions),
             ct).ConfigureAwait(false);
+        var connections = await TrySendOptionalAsync<IReadOnlyList<NetworkConnectionDto>>(
+            IpcCommandType.GetActiveNetworkConnections,
+            null,
+            ct).ConfigureAwait(false) ?? [];
         var quarantineContractItems = await TrySendOptionalAsync<IReadOnlyList<ContractQuarantineItem>>(
             IpcCommandType.ListQuarantine,
             null,
@@ -185,9 +190,9 @@ public sealed class IpcGuardianClient : IGuardianClient
             BlockedThreats: activeThreats.Length + quarantineUiItems.Length,
             Quarantine: quarantineUiItems,
             EventCount: recentEvents?.Count ?? 0,
-            ActiveConnections: fallbackSnapshot.ActiveConnections,
-            SuspiciousConnections: fallbackSnapshot.SuspiciousConnections,
-            Destinations: fallbackSnapshot.Destinations,
+            ActiveConnections: connections.Count,
+            SuspiciousConnections: 0,
+            Destinations: BuildDestinations(connections),
             LastCheck: lastCheck,
             SystemInfo: BuildSystemOverview(posture, recentEvents));
     }
@@ -431,6 +436,174 @@ public sealed class IpcGuardianClient : IGuardianClient
         }
 
         return text.ToString().TrimEnd();
+    }
+
+    public async Task<Guardian.Contracts.AI.Models.EmberDetectionResult?> AnalyzeEmberFileAsync(string filePath, CancellationToken ct = default)
+    {
+        try
+        {
+            var payload = JsonSerializer.Serialize(new IpcAnalyzeEmberFilePayload(filePath), JsonOptions);
+            var response = await SendCommandAsync(IpcCommandType.AnalyzeEmberFile, payload, ct).ConfigureAwait(false);
+            _serviceConnected = true;
+            if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                _lastError = response.ErrorMessage;
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<Guardian.Contracts.AI.Models.EmberDetectionResult>(response.PayloadJson, JsonOptions);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return null;
+        }
+    }
+
+    public async Task<Guardian.Contracts.AI.Models.ThreatGraph?> CorrelateRecentSignalsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var response = await SendCommandAsync(IpcCommandType.CorrelateRecentSignals, null, ct).ConfigureAwait(false);
+            _serviceConnected = true;
+            if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                _lastError = response.ErrorMessage;
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<Guardian.Contracts.AI.Models.ThreatGraph>(response.PayloadJson, JsonOptions);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return null;
+        }
+    }
+
+    public async Task<Guardian.Contracts.Updates.UpdateCheckResultDto?> CheckForUpdatesAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var response = await SendCommandAsync(IpcCommandType.CheckForUpdates, null, ct).ConfigureAwait(false);
+            _serviceConnected = true;
+            if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                _lastError = response.ErrorMessage;
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<Guardian.Contracts.Updates.UpdateCheckResultDto>(response.PayloadJson, JsonOptions);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return null;
+        }
+    }
+
+    public async Task<Guardian.Contracts.Updates.UpdateStagedPackageDto?> DownloadUpdateAsync(
+        Guardian.Contracts.Updates.UpdateComponentInfoDto component,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        _lastError = null;
+        var payload = JsonSerializer.Serialize(new IpcDownloadUpdatePayload(
+            component.Kind, component.Name, component.AvailableVersion ?? string.Empty), JsonOptions);
+        IpcResponse response;
+        try
+        {
+            response = await SendCommandAsync(IpcCommandType.DownloadUpdate, payload, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return null;
+        }
+        _serviceConnected = true;
+        if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+        {
+            _lastError = response.ErrorMessage;
+            return null;
+        }
+
+        var job = JsonSerializer.Deserialize<Guardian.Contracts.Updates.UpdateDownloadJobDto>(response.PayloadJson, JsonOptions);
+        if (job is null)
+        {
+            _lastError = "The update service returned an invalid download job.";
+            return null;
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(15));
+        while (job.State is Guardian.Contracts.Updates.UpdateDownloadJobState.Queued or
+               Guardian.Contracts.Updates.UpdateDownloadJobState.Downloading)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), deadline.Token).ConfigureAwait(false);
+            var pollPayload = JsonSerializer.Serialize(new IpcUpdateDownloadJobPayload(job.JobId), JsonOptions);
+            IpcResponse poll;
+            try
+            {
+                poll = await SendCommandAsync(IpcCommandType.GetUpdateDownloadJob, pollPayload, deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                _lastError = "Le délai maximal du téléchargement signé a été dépassé.";
+                return null;
+            }
+            catch (Exception ex) when (IsPipeUnavailable(ex, deadline.Token))
+            {
+                _serviceConnected = false;
+                _lastError = "Le service Guardian est injoignable via IPC.";
+                return null;
+            }
+            if (!poll.Success || string.IsNullOrWhiteSpace(poll.PayloadJson))
+            {
+                _lastError = poll.ErrorMessage ?? "Could not read update download progress.";
+                return null;
+            }
+
+            job = JsonSerializer.Deserialize<Guardian.Contracts.Updates.UpdateDownloadJobDto>(poll.PayloadJson, JsonOptions)
+                ?? throw new InvalidDataException("The update service returned an invalid download job status.");
+        }
+
+        if (job.State != Guardian.Contracts.Updates.UpdateDownloadJobState.Completed || job.Package is null)
+        {
+            _lastError = job.Error ?? "Signed update download failed.";
+            return null;
+        }
+
+        return job.Package;
+    }
+
+    private static IReadOnlyList<NetworkDestination> BuildDestinations(IReadOnlyList<NetworkConnectionDto> connections)
+    {
+        var remotes = connections
+            .Where(connection => !string.IsNullOrWhiteSpace(connection.RemoteAddress))
+            .GroupBy(connection => connection.RemoteAddress!, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new { Address = group.Key, Count = group.Count() })
+            .OrderByDescending(item => item.Count)
+            .ThenBy(item => item.Address, StringComparer.OrdinalIgnoreCase)
+            .Take(5)
+            .ToArray();
+        var total = remotes.Sum(item => item.Count);
+        if (total == 0)
+        {
+            return [];
+        }
+
+        return remotes.Select(item => new NetworkDestination(
+            item.Address,
+            (int)Math.Round(item.Count * 100d / total),
+            IsSafe: false)).ToArray();
     }
 
     private async Task<T?> TrySendOptionalAsync<T>(

@@ -7,8 +7,10 @@ using Guardian.Contracts.Data;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Memory;
-using Guardian.Contracts.Policy;
+using Guardian.Contracts.Network;
 using Guardian.Contracts.Quarantine;
+using Guardian.Contracts.Updates;
+using Guardian.Contracts.Policy;
 using Guardian.Contracts.System;
 using Guardian.Policy;
 using Guardian.Service.Configuration;
@@ -16,7 +18,9 @@ using Guardian.Service.Quarantine;
 using Guardian.Service.Scanning;
 using Guardian.Service.Security;
 using Guardian.Service.Watchdog;
+using Guardian.Updater;
 using Guardian.Windows.Environment;
+using Guardian.AI.Classification;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -45,6 +49,11 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
     private readonly IThreatRepository? _threatRepository;
     private readonly IEventRepository? _eventRepository;
     private readonly IWindowsPrivilegeInspector? _privilegeInspector;
+    private readonly IEmberV2DetectionService? _emberDetectionService;
+    private readonly INetworkMonitor? _networkMonitor;
+    private readonly ISignalCorrelator? _signalCorrelator;
+    private readonly IUpdateStagingService? _updateStagingService;
+    private readonly UpdateDownloadJobCoordinator? _updateDownloadJobs;
     private readonly IPolicyEngine _policyEngine;
 
     /// <summary>
@@ -66,6 +75,11 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
     /// <param name="threatRepository">Référentiel optionnel de menaces persistées.</param>
     /// <param name="eventRepository">Référentiel optionnel d'événements et audits.</param>
     /// <param name="privilegeInspector">Inspecteur optionnel des chemins standards Windows.</param>
+    /// <param name="emberDetectionService">Service EMBER v2 optionnel chargé de l'analyse passive des fichiers.</param>
+    /// <param name="networkMonitor">Moniteur réseau optionnel fournissant les connexions observées.</param>
+    /// <param name="signalCorrelator">Moteur optionnel de corrélation des signaux système et réseau.</param>
+    /// <param name="updateStagingService">Service optionnel de vérification et de staging des paquets signés.</param>
+    /// <param name="updateDownloadJobs">Coordinateur optionnel des téléchargements asynchrones de paquets.</param>
     /// <param name="policyEngine">Moteur de politiques Guardian optionnel.</param>
     public IpcRequestDispatcher(
         IGuardianHealthService healthService,
@@ -84,6 +98,11 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
         IThreatRepository? threatRepository = null,
         IEventRepository? eventRepository = null,
         IWindowsPrivilegeInspector? privilegeInspector = null,
+        IEmberV2DetectionService? emberDetectionService = null,
+        INetworkMonitor? networkMonitor = null,
+        ISignalCorrelator? signalCorrelator = null,
+        IUpdateStagingService? updateStagingService = null,
+        UpdateDownloadJobCoordinator? updateDownloadJobs = null,
         IPolicyEngine? policyEngine = null)
     {
         _healthService = healthService ?? throw new ArgumentNullException(nameof(healthService));
@@ -102,6 +121,11 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
         _threatRepository = threatRepository;
         _eventRepository = eventRepository;
         _privilegeInspector = privilegeInspector;
+        _emberDetectionService = emberDetectionService;
+        _networkMonitor = networkMonitor;
+        _signalCorrelator = signalCorrelator;
+        _updateStagingService = updateStagingService;
+        _updateDownloadJobs = updateDownloadJobs;
         _policyEngine = policyEngine ?? CreateDefaultPolicyEngine(_options.Value, ResolveQuarantineRoot(), _timeProvider);
     }
 
@@ -216,6 +240,145 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
         {
             case IpcCommandType.Ping:
                 return Success(request.RequestId, JsonSerializer.Serialize("pong", JsonOptions), now);
+
+            case IpcCommandType.AnalyzeEmberFile:
+            {
+                if (_emberDetectionService is null)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.ServiceDegraded,
+                        "EMBER v2 is not configured on this service.", now);
+                }
+
+                if (!TryDeserialize<IpcAnalyzeEmberFilePayload>(request.PayloadJson, out var payload) ||
+                    payload is null || string.IsNullOrWhiteSpace(payload.FilePath) || payload.FilePath.Length > 32768)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.InvalidRequest,
+                        "A valid IpcAnalyzeEmberFilePayload with a file path is required.", now);
+                }
+
+                string fullPath;
+                try
+                {
+                    fullPath = Path.GetFullPath(payload.FilePath);
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.InvalidRequest, "File path is invalid.", now);
+                }
+
+                var file = new FileInfo(fullPath);
+                if (!file.Exists || file.Length <= 0 || file.Length > 128L * 1024 * 1024)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.InvalidRequest,
+                        "The file is missing, empty, or exceeds the 128 MiB analysis limit.", now);
+                }
+
+                var result = await _emberDetectionService.AnalyzeFileAsync(fullPath, cancellationToken).ConfigureAwait(false);
+                var dto = new EmberDetectionResult
+                {
+                    Sha256 = result.Sha256,
+                    SchemaId = result.SchemaId,
+                    ModelVersion = result.ModelVersion,
+                    RawMaliciousScore = result.RawMaliciousScore,
+                    IsCalibrated = result.IsCalibrated,
+                    SignalKind = result.SignalKind,
+                    CanBlockAutomatically = result.CanBlockAutomatically
+                };
+
+                await AppendAuditSafeAsync(new AuditEventDto(
+                    Guid.NewGuid(), _timeProvider.GetUtcNow(), "AI", nameof(IpcCommandType.AnalyzeEmberFile),
+                    clientContext.IdentityName, result.Sha256, true,
+                    $"Model={result.ModelVersion}; Calibrated={result.IsCalibrated}"), cancellationToken).ConfigureAwait(false);
+
+                return Success(request.RequestId, JsonSerializer.Serialize(dto, JsonOptions), _timeProvider.GetUtcNow());
+            }
+
+            case IpcCommandType.GetActiveNetworkConnections:
+            {
+                if (_networkMonitor is null)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.ServiceDegraded,
+                        "Network monitoring is not configured on this service.", now);
+                }
+
+                var connections = await _networkMonitor.GetActiveConnectionsAsync(cancellationToken).ConfigureAwait(false);
+                return Success(request.RequestId, SerializeWithinIpcBudget(connections, 256), _timeProvider.GetUtcNow());
+            }
+
+            case IpcCommandType.CheckForUpdates:
+            {
+                if (_updateStagingService is null)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.ServiceDegraded,
+                        "Signed updates are not configured. Set Updates:ManifestUri to an HTTPS manifest.json URL.", now);
+                }
+
+                var result = await _updateStagingService.CheckForUpdatesAsync(cancellationToken).ConfigureAwait(false);
+                return Success(request.RequestId, JsonSerializer.Serialize(result, JsonOptions), _timeProvider.GetUtcNow());
+            }
+
+            case IpcCommandType.DownloadUpdate:
+            {
+                if (_updateStagingService is null)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.ServiceDegraded,
+                        "Signed updates are not configured on this service.", now);
+                }
+
+                if (!TryDeserialize<IpcDownloadUpdatePayload>(request.PayloadJson, out var payload) ||
+                    payload is null || !Enum.IsDefined(payload.Kind) || payload.Kind == UpdateComponentKind.Unknown ||
+                    string.IsNullOrWhiteSpace(payload.Name) || payload.Name.Length > 128 ||
+                    string.IsNullOrWhiteSpace(payload.Version) || payload.Version.Length > 64)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.InvalidRequest,
+                        "A valid signed update component selection is required.", now);
+                }
+
+                if (_updateDownloadJobs is null)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.ServiceDegraded,
+                        "Update download workers are not available.", now);
+                }
+
+                var job = _updateDownloadJobs.Start(payload);
+                return Success(request.RequestId, JsonSerializer.Serialize(job, JsonOptions), _timeProvider.GetUtcNow());
+            }
+
+            case IpcCommandType.GetUpdateDownloadJob:
+            {
+                if (_updateDownloadJobs is null ||
+                    !TryDeserialize<IpcUpdateDownloadJobPayload>(request.PayloadJson, out var payload) ||
+                    payload is null || payload.JobId == Guid.Empty)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.InvalidRequest,
+                        "A valid update download job ID is required.", now);
+                }
+
+                var job = _updateDownloadJobs.Get(payload.JobId);
+                return job is null
+                    ? Failure(request.RequestId, IpcErrorCode.InvalidRequest, "Update download job was not found.", now)
+                    : Success(request.RequestId, JsonSerializer.Serialize(job, JsonOptions), _timeProvider.GetUtcNow());
+            }
+
+            case IpcCommandType.CorrelateRecentSignals:
+            {
+                if (_signalCorrelator is null)
+                {
+                    return Failure(request.RequestId, IpcErrorCode.ServiceDegraded,
+                        "Signal correlation is not configured on this service.", now);
+                }
+
+                var events = await _behaviorMonitor.GetRecentEventsAsync(50, cancellationToken).ConfigureAwait(false);
+                var signals = events.Select(MapToSecuritySignal).ToList();
+                if (_networkMonitor is not null)
+                {
+                    var networkEvents = await _networkMonitor.GetRecentEventsAsync(50, cancellationToken).ConfigureAwait(false);
+                    signals.AddRange(networkEvents.Select(MapToSecuritySignal));
+                }
+
+                var graph = await _signalCorrelator.CorrelateSignalsAsync(signals, cancellationToken).ConfigureAwait(false);
+                return Success(request.RequestId, JsonSerializer.Serialize(graph, JsonOptions), _timeProvider.GetUtcNow());
+            }
 
             case IpcCommandType.GetHealth:
             {
@@ -838,6 +1001,42 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
             Description = evt.Summary,
             TimestampUtc = evt.TimestampUtc.UtcDateTime,
             Metadata = evt.Metadata
+        };
+    }
+
+    private static SecuritySignal MapToSecuritySignal(NetworkEventDto evt)
+    {
+        var severity = evt.Severity switch
+        {
+            EventSeverity.Critical => SignalSeverity.Critical,
+            EventSeverity.High => SignalSeverity.High,
+            EventSeverity.Medium => SignalSeverity.Medium,
+            EventSeverity.Low => SignalSeverity.Low,
+            _ => SignalSeverity.Informational
+        };
+        var endpoint = evt.Connection?.RemoteAddress is { Length: > 0 } address
+            ? $"{address}:{evt.Connection.RemotePort}"
+            : evt.Dns?.QueryName ?? evt.EventId.ToString("N");
+        var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in evt.Metadata)
+        {
+            metadata[pair.Key] = pair.Value;
+        }
+
+        metadata["RemoteEndpoint"] = endpoint;
+        metadata["NetworkEventKind"] = evt.Kind.ToString();
+        metadata["Reputation"] = evt.Reputation?.Verdict.ToString() ?? NetworkReputation.Unknown.ToString();
+
+        return new SecuritySignal
+        {
+            SignalId = evt.EventId.ToString("N"),
+            Source = SignalSource.Network,
+            Severity = severity,
+            Category = evt.Kind.ToString(),
+            EntityId = endpoint,
+            Description = evt.Summary,
+            TimestampUtc = evt.TimestampUtc.UtcDateTime,
+            Metadata = metadata
         };
     }
 

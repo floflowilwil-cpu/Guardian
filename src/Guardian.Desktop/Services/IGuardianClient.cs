@@ -39,4 +39,8 @@ public interface IGuardianClient
 
     /// <summary>Motif de l'échec de la dernière action de quarantaine (restauration refusée, fichier introuvable…).</summary>
     string? LastError => null;
+
+    /// <summary>Événements récents du service (journal d'audit), du plus récent au plus ancien ; vide si indisponible.</summary>
+    Task<IReadOnlyList<ActivityEvent>> GetRecentActivityAsync(int maxCount, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<ActivityEvent>>(Array.Empty<ActivityEvent>());
 }

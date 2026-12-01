@@ -1,16 +1,22 @@
 using System.Buffers.Binary;
 using System.IO;
 using System.IO.Pipes;
+using System.Text;
 using System.Text.Json;
 using Guardian.Contracts.Common;
+using Guardian.Contracts.Data;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Network;
-using Guardian.Contracts.Quarantine;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.System;
+using Guardian.Desktop.Infrastructure;
 using Guardian.Desktop.Models;
+using AssistantResponseDto = Guardian.Contracts.AI.Models.AssistantResponse;
+using AuditQuery = Guardian.Contracts.Data.EventQuery;
+using ContractQuarantineItem = Guardian.Contracts.Quarantine.QuarantineItem;
 using ContractVerdict = Guardian.Contracts.AI.Models.ThreatVerdict;
+using PagedAudit = Guardian.Contracts.Data.PagedResult<Guardian.Contracts.Common.AuditEventDto>;
 
 namespace Guardian.Desktop.Services;
 
@@ -22,15 +28,19 @@ namespace Guardian.Desktop.Services;
 /// </summary>
 public sealed class IpcGuardianClient : IGuardianClient
 {
+    private const int MaxAssistantQueryLength = 4000;
+    private static readonly TimeSpan AssistantRequestTimeout = TimeSpan.FromSeconds(30);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IGuardianClient _fallback;
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
     private readonly TimeSpan _requestTimeout;
-    private volatile bool _serviceConnected;
+    private readonly ExclusionStore _exclusions;
+    private readonly string _assistantSessionId = Guid.NewGuid().ToString("N");
     private IReadOnlyDictionary<Guid, ThreatItem> _knownThreats = new Dictionary<Guid, ThreatItem>();
     private string? _lastError;
+    private volatile bool _serviceConnected;
 
     /// <summary>
     /// Initialise le client IPC Named Pipes de l'interface desktop.
@@ -39,21 +49,25 @@ public sealed class IpcGuardianClient : IGuardianClient
     /// <param name="pipeName">Nom du Named Pipe local (par défaut <see cref="IpcProtocolConstants.DefaultPipeName"/>).</param>
     /// <param name="connectTimeout">Délai maximal d'établissement de connexion au pipe.</param>
     /// <param name="requestTimeout">Délai maximal d'échange d'une requête/réponse IPC.</param>
+    /// <param name="exclusions">Magasin d'exclusions locales transmises au service lors des analyses.</param>
     public IpcGuardianClient(
         IGuardianClient fallback,
         string? pipeName = null,
         TimeSpan? connectTimeout = null,
-        TimeSpan? requestTimeout = null)
+        TimeSpan? requestTimeout = null,
+        ExclusionStore? exclusions = null)
     {
         _fallback = fallback ?? throw new ArgumentNullException(nameof(fallback));
         _pipeName = string.IsNullOrWhiteSpace(pipeName) ? IpcProtocolConstants.DefaultPipeName : pipeName;
         _connectTimeout = connectTimeout ?? TimeSpan.FromMilliseconds(800);
         _requestTimeout = requestTimeout ?? TimeSpan.FromSeconds(5);
+        _exclusions = exclusions ?? ExclusionStore.Default;
     }
 
     /// <inheritdoc />
     public bool IsDemo => !_serviceConnected && _fallback.IsDemo;
 
+    /// <inheritdoc />
     public string? LastError => _lastError;
 
     /// <inheritdoc />
@@ -92,25 +106,66 @@ public sealed class IpcGuardianClient : IGuardianClient
             IpcCommandType.GetRecentSystemEvents,
             JsonSerializer.Serialize(50, JsonOptions),
             ct).ConfigureAwait(false);
-        var quarantinedItems = await TrySendOptionalAsync<IReadOnlyList<Guardian.Contracts.Quarantine.QuarantineItem>>(
-            IpcCommandType.ListQuarantine, null, ct).ConfigureAwait(false) ?? [];
         var connections = await TrySendOptionalAsync<IReadOnlyList<NetworkConnectionDto>>(
-            IpcCommandType.GetActiveNetworkConnections, null, ct).ConfigureAwait(false) ?? [];
+            IpcCommandType.GetActiveNetworkConnections,
+            null,
+            ct).ConfigureAwait(false) ?? [];
+        var quarantineContractItems = await TrySendOptionalAsync<IReadOnlyList<ContractQuarantineItem>>(
+            IpcCommandType.ListQuarantine,
+            null,
+            ct).ConfigureAwait(false);
+        var persistedThreats = await TrySendOptionalAsync<PagedResult<ThreatRecordDto>>(
+            IpcCommandType.GetThreats,
+            JsonSerializer.Serialize(new ThreatQuery(Take: 100), JsonOptions),
+            ct).ConfigureAwait(false);
+
+        var quarantineUiItems = (quarantineContractItems ?? Array.Empty<ContractQuarantineItem>())
+            .Select(ToUiQuarantineItem)
+            .ToArray();
+
+        var quarantinedPaths = (quarantineContractItems ?? Array.Empty<ContractQuarantineItem>())
+            .Select(i => NormalizePath(i.OriginalPath))
+            .Where(p => !string.IsNullOrEmpty(p))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var activeThreatsMap = new Dictionary<Guid, ThreatItem>();
+        if (persistedThreats?.Items is { Count: > 0 })
+        {
+            foreach (var record in persistedThreats.Items)
+            {
+                if (record.Status != ThreatStatus.Detected)
+                {
+                    continue;
+                }
+
+                var uiThreat = ToThreatItem(record);
+                if (!string.IsNullOrEmpty(uiThreat.Path) && quarantinedPaths.Contains(NormalizePath(uiThreat.Path)))
+                {
+                    continue;
+                }
+
+                activeThreatsMap[uiThreat.Id] = uiThreat;
+            }
+        }
+
+        if (scanStatus?.LastCompletedSummary?.Findings is { } findings)
+        {
+            foreach (var finding in findings)
+            {
+                var uiThreat = ToThreatItem(finding);
+                if (!string.IsNullOrEmpty(uiThreat.Path) && quarantinedPaths.Contains(NormalizePath(uiThreat.Path)))
+                {
+                    continue;
+                }
+
+                activeThreatsMap[uiThreat.Id] = uiThreat;
+            }
+        }
+
+        var activeThreats = activeThreatsMap.Values.ToArray();
+        _knownThreats = activeThreatsMap;
 
         var engines = BuildEngineStatuses(health, posture);
-        var allThreats = scanStatus?.LastCompletedSummary?.Findings is { } findings
-            ? findings.Select(ToThreatItem).ToArray()
-            : Array.Empty<ThreatItem>();
-        var quarantinedPaths = quarantinedItems.Select(item => NormalizePath(item.OriginalPath))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var threats = allThreats.Where(item => !quarantinedPaths.Contains(NormalizePath(item.Path))).ToArray();
-        _knownThreats = threats.ToDictionary(threat => threat.Id);
-        var quarantine = quarantinedItems.Select(item => new Guardian.Desktop.Models.QuarantineItem(
-            item.Id,
-            string.IsNullOrWhiteSpace(item.ThreatName) ? Path.GetFileName(item.OriginalPath) : item.ThreatName,
-            item.QuarantinedAtUtc.ToLocalTime(),
-            RiskLevel.High)).ToArray();
-        var destinations = BuildDestinations(connections);
 
         var systemMonitorReport = health.Components.FirstOrDefault(
             c => string.Equals(c.ComponentName, "Guardian.SystemMonitor", StringComparison.OrdinalIgnoreCase));
@@ -131,13 +186,13 @@ public sealed class IpcGuardianClient : IGuardianClient
             DefinitionsUpToDate: definitionsUpToDate,
             RealtimeActive: realtimeActive,
             Engines: engines,
-            Threats: threats,
-            BlockedThreats: threats.Length,
-            Quarantine: quarantine,
+            Threats: activeThreats,
+            BlockedThreats: activeThreats.Length + quarantineUiItems.Length,
+            Quarantine: quarantineUiItems,
             EventCount: recentEvents?.Count ?? 0,
             ActiveConnections: connections.Count,
             SuspiciousConnections: 0,
-            Destinations: destinations,
+            Destinations: BuildDestinations(connections),
             LastCheck: lastCheck,
             SystemInfo: BuildSystemOverview(posture, recentEvents));
     }
@@ -164,7 +219,10 @@ public sealed class IpcGuardianClient : IGuardianClient
         IpcResponse startResp;
         try
         {
-            var payload = JsonSerializer.Serialize(new IpcStartScanPayload(scope, kind == ScanKind.Custom ? customPath : null), JsonOptions);
+            var excludedFolders = _exclusions.Entries.Select(e => e.Path).ToArray();
+            var payload = JsonSerializer.Serialize(
+                new IpcStartScanPayload(scope, kind == ScanKind.Custom ? customPath : null, excludedFolders),
+                JsonOptions);
             startResp = await SendCommandAsync(IpcCommandType.StartScan, payload, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsPipeUnavailable(ex, ct))
@@ -251,48 +309,133 @@ public sealed class IpcGuardianClient : IGuardianClient
     public async Task<bool> QuarantineThreatAsync(Guid threatId, CancellationToken ct = default)
     {
         _lastError = null;
-        if (!_knownThreats.TryGetValue(threatId, out var threat))
+
+        if (!_knownThreats.TryGetValue(threatId, out var threat) || string.IsNullOrWhiteSpace(threat.Path))
         {
             _lastError = "Menace introuvable : actualisez la liste.";
             return false;
         }
 
-        var payload = JsonSerializer.Serialize(new IpcQuarantineFilePayload(
-            threat.Path,
-            string.IsNullOrWhiteSpace(threat.Behavior) ? threat.Name : threat.Behavior,
-            "Guardian.Scanner",
-            threat.Name), JsonOptions);
-        return await SendActionAsync(IpcCommandType.QuarantineFile, payload, ct).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    public Task<bool> RestoreAsync(IEnumerable<Guid> ids, CancellationToken ct = default) =>
-        RunQuarantineItemsAsync(ids, IpcCommandType.RestoreQuarantineItem, ct);
-
-    /// <inheritdoc />
-    public Task<bool> DeleteAsync(IEnumerable<Guid> ids, CancellationToken ct = default) =>
-        RunQuarantineItemsAsync(ids, IpcCommandType.DeleteQuarantineItem, ct);
-
-    /// <inheritdoc />
-    public async Task<string?> AskAssistantAsync(string prompt, CancellationToken ct = default)
-    {
         try
         {
-            var payload = JsonSerializer.Serialize(new IpcAskAssistantPayload(prompt), JsonOptions);
-            var response = await SendCommandAsync(IpcCommandType.AskAssistant, payload, ct).ConfigureAwait(false);
-            if (response.Success && !string.IsNullOrWhiteSpace(response.PayloadJson))
+            var payloadJson = JsonSerializer.Serialize(
+                new IpcQuarantineFilePayload(
+                    FilePath: threat.Path,
+                    Reason: string.IsNullOrWhiteSpace(threat.Behavior) ? threat.Name : threat.Behavior,
+                    DetectionEngine: "Guardian.Scanner",
+                    ThreatName: threat.Name),
+                JsonOptions);
+
+            var response = await SendCommandAsync(IpcCommandType.QuarantineFile, payloadJson, ct).ConfigureAwait(false);
+            _serviceConnected = true;
+
+            if (!response.Success)
             {
-                var answer = JsonSerializer.Deserialize<Guardian.Contracts.AI.Models.AssistantResponse>(response.PayloadJson, JsonOptions);
-                _serviceConnected = true;
-                return answer?.ResponseText;
+                _lastError = FormatIpcError(response);
+                return false;
             }
+
+            return true;
         }
         catch (Exception ex) when (IsPipeUnavailable(ex, ct))
         {
             _serviceConnected = false;
+            _lastError = "Le service Guardian est arrêté.";
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<bool> RestoreAsync(IEnumerable<Guid> ids, CancellationToken ct = default) =>
+        ExecuteQuarantineItemActionAsync(ids, IpcCommandType.RestoreQuarantineItem, ct);
+
+    /// <inheritdoc />
+    public Task<bool> DeleteAsync(IEnumerable<Guid> ids, CancellationToken ct = default) =>
+        ExecuteQuarantineItemActionAsync(ids, IpcCommandType.DeleteQuarantineItem, ct);
+
+    /// <inheritdoc />
+    public async Task<string?> AskAssistantAsync(string prompt, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            return null;
         }
 
-        return await _fallback.AskAssistantAsync(prompt, ct).ConfigureAwait(false);
+        if (prompt.Length > MaxAssistantQueryLength)
+        {
+            return Loc.T("Votre question est trop longue (4 000 caractères maximum).");
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Serialize(
+                new IpcAskAssistantPayload(
+                    Query: prompt.Trim(),
+                    SessionId: _assistantSessionId,
+                    IncludeRecentSignals: true),
+                JsonOptions);
+
+            var response = await SendCommandAsync(IpcCommandType.AskAssistant, payload, ct, AssistantRequestTimeout)
+                .ConfigureAwait(false);
+            _serviceConnected = true;
+
+            if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                return Loc.T("L'assistant local n'est pas disponible pour le moment.");
+            }
+
+            var answer = JsonSerializer.Deserialize<AssistantResponseDto>(response.PayloadJson, JsonOptions);
+            return answer is null || string.IsNullOrWhiteSpace(answer.ResponseText)
+                ? Loc.T("L'assistant local n'est pas disponible pour le moment.")
+                : FormatAssistantAnswer(answer);
+        }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            // Service arrêté ou injoignable : on retombe sur l'assistant de repli (mode démo signalé par IsDemo).
+            _serviceConnected = false;
+            return await _fallback.AskAssistantAsync(prompt, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ActivityEvent>> GetRecentActivityAsync(int maxCount, CancellationToken ct = default)
+    {
+        var query = new AuditQuery(Take: Math.Clamp(maxCount, 1, 200));
+        var page = await TrySendOptionalAsync<PagedAudit>(
+            IpcCommandType.GetAuditEvents,
+            JsonSerializer.Serialize(query, JsonOptions),
+            ct).ConfigureAwait(false);
+
+        if (page is null)
+        {
+            return await _fallback.GetRecentActivityAsync(maxCount, ct).ConfigureAwait(false);
+        }
+
+        // Seuls la catégorie, l'action et le résultat sont repris : ni l'acteur, ni la cible, ni les détails.
+        return page.Items
+            .Select(e => new ActivityEvent(e.TimestampUtc.ToLocalTime().DateTime, e.Category, e.Action, e.Succeeded))
+            .ToArray();
+    }
+
+    private static string FormatAssistantAnswer(AssistantResponseDto answer)
+    {
+        var text = new StringBuilder(answer.ResponseText.Trim());
+
+        if (answer.HasSecurityWarning && !string.IsNullOrWhiteSpace(answer.SecurityWarningDetail))
+        {
+            text.AppendLine().AppendLine().Append(Loc.T("Attention : ")).Append(answer.SecurityWarningDetail.Trim());
+        }
+
+        if (answer.RecommendedActions.Count > 0)
+        {
+            text.AppendLine().AppendLine().AppendLine(Loc.T("Actions recommandées :"));
+            foreach (var action in answer.RecommendedActions)
+            {
+                text.Append("• ").AppendLine(action);
+            }
+        }
+
+        return text.ToString().TrimEnd();
     }
 
     public async Task<Guardian.Contracts.AI.Models.EmberDetectionResult?> AnalyzeEmberFileAsync(string filePath, CancellationToken ct = default)
@@ -441,54 +584,6 @@ public sealed class IpcGuardianClient : IGuardianClient
         return job.Package;
     }
 
-    private async Task<bool> RunQuarantineItemsAsync(IEnumerable<Guid> ids, IpcCommandType command, CancellationToken ct)
-    {
-        _lastError = null;
-        var selectedIds = ids.Distinct().ToArray();
-        if (selectedIds.Length == 0)
-        {
-            _lastError = "Sélectionnez au moins un élément.";
-            return false;
-        }
-
-        foreach (var id in selectedIds)
-        {
-            var payload = JsonSerializer.Serialize(new IpcQuarantineItemIdPayload(id), JsonOptions);
-            if (!await SendActionAsync(command, payload, ct).ConfigureAwait(false))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private async Task<bool> SendActionAsync(IpcCommandType command, string? payload, CancellationToken ct)
-    {
-        try
-        {
-            var response = await SendCommandAsync(command, payload, ct).ConfigureAwait(false);
-            _serviceConnected = true;
-            if (!response.Success)
-            {
-                _lastError = response.ErrorMessage ?? "Le service a refusé la demande.";
-                return false;
-            }
-
-            return true;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
-        {
-            _serviceConnected = false;
-            _lastError = "Le service Guardian est injoignable via IPC.";
-            return false;
-        }
-    }
-
     private static IReadOnlyList<NetworkDestination> BuildDestinations(IReadOnlyList<NetworkConnectionDto> connections)
     {
         var remotes = connections
@@ -509,12 +604,6 @@ public sealed class IpcGuardianClient : IGuardianClient
             item.Address,
             (int)Math.Round(item.Count * 100d / total),
             IsSafe: false)).ToArray();
-    }
-
-    private static string NormalizePath(string path)
-    {
-        try { return Path.GetFullPath(path); }
-        catch (Exception) { return path; }
     }
 
     private async Task<T?> TrySendOptionalAsync<T>(
@@ -558,7 +647,8 @@ public sealed class IpcGuardianClient : IGuardianClient
     private async Task<IpcResponse> SendCommandAsync(
         IpcCommandType command,
         string? payloadJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? requestTimeout = null)
     {
         var request = new IpcRequest(
             ProtocolVersion: IpcProtocolConstants.ProtocolVersion,
@@ -580,7 +670,7 @@ public sealed class IpcGuardianClient : IGuardianClient
         await client.ConnectAsync(connectCts.Token).ConfigureAwait(false);
 
         using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        requestCts.CancelAfter(_requestTimeout);
+        requestCts.CancelAfter(requestTimeout ?? _requestTimeout);
 
         var requestBytes = JsonSerializer.SerializeToUtf8Bytes(request, JsonOptions);
         await WriteFrameAsync(client, requestBytes, requestCts.Token).ConfigureAwait(false);
@@ -634,7 +724,7 @@ public sealed class IpcGuardianClient : IGuardianClient
             Engines: [new EngineStatus("Guardian.Service (IPC Named Pipe)", ProtectionState.Stopped)],
             Threats: Array.Empty<ThreatItem>(),
             BlockedThreats: 0,
-            Quarantine: fallbackSnapshot.Quarantine,
+            Quarantine: Array.Empty<Models.QuarantineItem>(),
             EventCount: 0,
             ActiveConnections: fallbackSnapshot.ActiveConnections,
             SuspiciousConnections: fallbackSnapshot.SuspiciousConnections,
@@ -657,6 +747,9 @@ public sealed class IpcGuardianClient : IGuardianClient
                 "Guardian.Service.SelfIntegrity" => "Auto-intégrité (SHA-256 / ACL)",
                 "Guardian.SystemMonitor" => "Surveillance système",
                 "Guardian.Service.Ipc" => "Serveur IPC (Named Pipe)",
+                "Guardian.AI" => "Moteur IA (Guardian.AI)",
+                "Guardian.Quarantine" => "Quarantaine chiffrée",
+                "Guardian.Data" => "Base locale (SQLite)",
                 _ => component.ComponentName
             };
 
@@ -768,6 +861,90 @@ public sealed class IpcGuardianClient : IGuardianClient
         EventSeverity.Critical => EventLevel.Critical,
         _ => EventLevel.Info,
     };
+
+    private async Task<bool> ExecuteQuarantineItemActionAsync(
+        IEnumerable<Guid> ids,
+        IpcCommandType command,
+        CancellationToken ct)
+    {
+        _lastError = null;
+        var allOk = true;
+
+        foreach (var id in ids)
+        {
+            try
+            {
+                var payloadJson = JsonSerializer.Serialize(new IpcQuarantineItemIdPayload(id), JsonOptions);
+                var response = await SendCommandAsync(command, payloadJson, ct).ConfigureAwait(false);
+                _serviceConnected = true;
+
+                if (!response.Success)
+                {
+                    _lastError = FormatIpcError(response);
+                    allOk = false;
+                }
+            }
+            catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+            {
+                _serviceConnected = false;
+                _lastError = "Le service Guardian est arrêté.";
+                return false;
+            }
+        }
+
+        return allOk;
+    }
+
+    private static string FormatIpcError(IpcResponse response)
+    {
+        if (response.ErrorCode == IpcErrorCode.Unauthorized)
+        {
+            return "Droits administrateur requis pour restaurer ou supprimer un élément de quarantaine.";
+        }
+
+        return string.IsNullOrWhiteSpace(response.ErrorMessage)
+            ? $"Le service a refusé la demande ({response.ErrorCode})."
+            : response.ErrorMessage;
+    }
+
+    private static Models.QuarantineItem ToUiQuarantineItem(ContractQuarantineItem item) => new(
+        item.Id,
+        string.IsNullOrWhiteSpace(item.ThreatName) ? System.IO.Path.GetFileName(item.OriginalPath) : item.ThreatName,
+        item.QuarantinedAtUtc.ToLocalTime(),
+        RiskLevel.High);
+
+    private static ThreatItem ToThreatItem(ThreatRecordDto threat) => new(
+        ThreatId.From(threat.Sha256, threat.FilePath),
+        string.IsNullOrWhiteSpace(threat.DisplayName)
+            ? System.IO.Path.GetFileName(threat.FilePath) ?? "Menace détectée"
+            : threat.DisplayName,
+        threat.Verdict == ContractVerdict.Malicious
+            ? RiskLevel.High
+            : threat.RiskScore >= 40
+                ? RiskLevel.Medium
+                : RiskLevel.Low,
+        threat.DetectedAtUtc.ToLocalTime().DateTime,
+        threat.FilePath ?? string.Empty,
+        threat.Evidence.Count > 0
+            ? string.Join(" ", threat.Evidence.Select(e => e.Description))
+            : $"{threat.DetectionSource} (score {threat.RiskScore}/100)");
+
+    private static string NormalizePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return System.IO.Path.GetFullPath(path);
+        }
+        catch
+        {
+            return path;
+        }
+    }
 
     private static ThreatItem ToThreatItem(FileScanResult r) => new(
         ThreatId.From(r.Sha256, r.FilePath),

@@ -32,7 +32,9 @@ public partial class App : Application
         ThemeService.Apply(prefs.Theme);
         Loc.SetLanguage(prefs.Language);
 
-        // Les opérations protégées passent par le service IPC; le repli local est réservé aux données de démonstration.
+        // Branchement principal sur Guardian.Service via IPC Named Pipes authentifié (Guardian.Service.Ipc.v1) :
+        // scan, menaces persistées, quarantaine chiffrée, posture Windows, télémétrie et assistant IA local,
+        // opérations IA/réseau/mise à jour, et repli local réservé aux fonctions non exposées et à la démonstration.
         IGuardianClient client = new IpcGuardianClient(
             new ScannerGuardianClient(new DemoGuardianClient()));
 

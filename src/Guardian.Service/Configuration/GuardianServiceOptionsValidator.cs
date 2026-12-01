@@ -62,6 +62,22 @@ public sealed class GuardianServiceOptionsValidator : IValidateOptions<GuardianS
             errors.Add("QuarantineRetentionDays must be between 1 and 3650 days.");
         }
 
+        if (!Enum.IsDefined(options.PolicyAutonomyLevel))
+        {
+            errors.Add("PolicyAutonomyLevel must be a defined AutonomyLevel value.");
+        }
+
+        if (options.PolicyMaxActionsPerMinute is < 1 or > 1000)
+        {
+            errors.Add("PolicyMaxActionsPerMinute must be between 1 and 1000.");
+        }
+
+        if (options.PolicyCircuitBreakerThreshold < options.PolicyMaxActionsPerMinute ||
+            options.PolicyCircuitBreakerThreshold > 5000)
+        {
+            errors.Add("PolicyCircuitBreakerThreshold must be between PolicyMaxActionsPerMinute and 5000.");
+        }
+
         if (string.IsNullOrWhiteSpace(options.IpcPipeName))
         {
             errors.Add("IpcPipeName must not be empty.");

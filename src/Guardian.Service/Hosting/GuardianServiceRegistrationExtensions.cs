@@ -9,10 +9,14 @@ using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Heuristics;
 using Guardian.Contracts.Ipc;
+using Guardian.Contracts.Policy;
 using Guardian.Contracts.Quarantine;
+using Guardian.Contracts.Sandbox;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.Signatures;
+using Guardian.Policy;
 using Guardian.Quarantine;
+using Guardian.Sandbox;
 using Guardian.Scanner;
 using Guardian.Scanner.Heuristics;
 using Guardian.Service.AI;
@@ -100,21 +104,48 @@ public static class GuardianServiceRegistrationExtensions
         services.AddSingleton<WatchdogTracker>();
         services.AddSingleton<ISelfIntegrityMonitor, SelfIntegrityMonitor>();
 
-        services.TryAddSingleton<ISignatureProvider>(_ => new InMemorySignatureProvider(
-        [
-            new SignatureMatch
+        services.TryAddSingleton<ISignatureProvider>(sp =>
+        {
+            var inspector = sp.GetRequiredService<IWindowsPrivilegeInspector>();
+            var signaturesPath = Path.Combine(inspector.GetStandardPaths().SignaturesDirectory, "guardian-signatures.json");
+            var builtIn = new[]
             {
-                SignatureId = "EICAR-STANDARD-TEST",
-                Sha256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f",
-                ThreatName = "EICAR-Test-File",
-                ThreatFamily = "Test",
-                Severity = SignalSeverity.High
-            }
-        ]));
+                new SignatureMatch
+                {
+                    SignatureId = "EICAR-STANDARD-TEST",
+                    Sha256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f",
+                    ThreatName = "EICAR-Test-File",
+                    ThreatFamily = "Test",
+                    Severity = SignalSeverity.High
+                }
+            };
+            return SignatureProviderLoader.LoadOrFallback(signaturesPath, builtIn).Provider;
+        });
         services.TryAddSingleton<IHeuristicAnalyzer, HeuristicAnalyzer>();
         services.TryAddSingleton<IScanTargetResolver, DefaultScanTargetResolver>();
+        services.AddSingleton<ServiceScanExclusionProvider>();
+        services.TryAddSingleton<IScanExclusionProvider>(sp => sp.GetRequiredService<ServiceScanExclusionProvider>());
         services.TryAddSingleton<IFileScanner, FileScanner>();
-        services.TryAddSingleton<IScanOrchestrator, ScanOrchestrator>();
+        services.TryAddSingleton<IScanOrchestrator>(sp => new ScanOrchestrator(
+            sp.GetRequiredService<IFileScanner>(),
+            sp.GetRequiredService<IScanTargetResolver>(),
+            sp.GetService<IScanExclusionProvider>()));
+        services.TryAddSingleton<IPolicyEngine>(sp =>
+        {
+            var opts = sp.GetRequiredService<IOptions<GuardianServiceOptions>>().Value;
+            var inspector = sp.GetRequiredService<IWindowsPrivilegeInspector>();
+            var quarantineRoot = QuarantineDirectoryResolver.ResolvePath(inspector, opts);
+            return new GuardianPolicyEngine(
+                new PolicyEngineOptions
+                {
+                    DefaultAutonomyLevel = opts.PolicyAutonomyLevel,
+                    MaxAutomatedActionsPerWindow = opts.PolicyMaxActionsPerMinute,
+                    CircuitBreakerActionBurstThreshold = opts.PolicyCircuitBreakerThreshold,
+                    RequireAdminForRestoreAndDelete = opts.RequireAdminForQuarantineRestoreAndDelete,
+                    AdditionalProtectedDirectories = [quarantineRoot]
+                },
+                sp.GetRequiredService<TimeProvider>());
+        });
         services.AddSingleton<IScanExecutionCoordinator, ScanExecutionCoordinator>();
 
         services.TryAddSingleton<IKeyProtector, PlatformSafeKeyProtector>();
@@ -141,6 +172,9 @@ public static class GuardianServiceRegistrationExtensions
         services.TryAddSingleton<IModelRegistry>(sp => new ModelRegistry(sp.GetRequiredService<IThreatClassifier>()));
         services.TryAddSingleton<ILocalAiAssistant>(sp => new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
         services.TryAddSingleton<AiHealthService>();
+
+        services.TryAddSingleton<IHyperVDetector, RegistryHyperVDetector>();
+        services.TryAddSingleton<ISandboxOrchestrator, UnavailableSandboxOrchestrator>();
 
         services.AddSingleton<IpcReplayGuard>();
         services.AddSingleton<IIpcRequestDispatcher, IpcRequestDispatcher>();

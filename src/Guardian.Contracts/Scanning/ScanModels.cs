@@ -41,4 +41,17 @@ public sealed record ScanSummary
 
     public required DateTime StartedAtUtc { get; init; }
     public required TimeSpan Duration { get; init; }
+
+    /// <summary>Fichiers ignorés parce qu'ils se trouvent dans un dossier exclu.</summary>
+    public int FilesExcluded { get; init; }
+
+    /// <summary>Exclusions appliquées pendant cette analyse (trace d'audit du bilan).</summary>
+    public IReadOnlyList<string> ActiveExclusions { get; init; } = [];
+
+    /// <summary>Exclusions refusées car invalides ou trop larges (racine d'un lecteur, dossier Windows).</summary>
+    public IReadOnlyList<string> RejectedExclusions { get; init; } = [];
+
+    /// <summary>Vrai si la liste d'exclusions n'a pas pu être lue : l'analyse a alors été faite sans exclusion.</summary>
+    public bool ExclusionsLoadFailed { get; init; }
+
 }

@@ -8,6 +8,7 @@ namespace Guardian.Scanner;
 /// Parcourt les fichiers au fil de l'eau et appelle <see cref="IFileScanner"/> pour chacun.
 /// Un comptage parallèle estime le total : la progression démarre immédiatement et devient
 /// exacte quand le comptage est terminé. Aucune liste complète de chemins n'est gardée en mémoire.
+/// Les dossiers exclus ne sont pas analysés et sont comptés dans le bilan.
 /// </summary>
 public sealed class ScanOrchestrator : IScanOrchestrator
 {
@@ -23,13 +24,18 @@ public sealed class ScanOrchestrator : IScanOrchestrator
 
     private readonly IFileScanner _fileScanner;
     private readonly IScanTargetResolver _targets;
+    private readonly IScanExclusionProvider? _exclusions;
 
-    public ScanOrchestrator(IFileScanner fileScanner, IScanTargetResolver targets)
+    public ScanOrchestrator(
+        IFileScanner fileScanner,
+        IScanTargetResolver targets,
+        IScanExclusionProvider? exclusions = null)
     {
         ArgumentNullException.ThrowIfNull(fileScanner);
         ArgumentNullException.ThrowIfNull(targets);
         _fileScanner = fileScanner;
         _targets = targets;
+        _exclusions = exclusions;
     }
 
     public async Task<ScanSummary> RunAsync(
@@ -42,21 +48,23 @@ public sealed class ScanOrchestrator : IScanOrchestrator
         DateTime startedAt = DateTime.UtcNow;
         var clock = Stopwatch.StartNew();
         IReadOnlyList<string> roots = _targets.ResolveRoots(request);
+        ScanExclusionMatcher matcher = LoadExclusions(out bool exclusionsLoadFailed);
 
         var discovery = new DiscoveryCounter();
         using var countCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task countingTask = Task.Run(() => discovery.Run(roots, countCts.Token), CancellationToken.None);
+        Task countingTask = Task.Run(() => discovery.Run(roots, matcher, countCts.Token), CancellationToken.None);
 
         var findings = new List<FileScanResult>();
         int analysed = 0;
         int skipped = 0;
+        int excluded = 0;
         int processed = 0;
         int lastPercent = 0;
         long lastReportMs = -ProgressIntervalMs;
 
         try
         {
-            foreach (string path in EnumerateFiles(roots, cancellationToken))
+            foreach (string path in EnumerateFiles(roots, matcher, () => excluded++, cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -110,12 +118,40 @@ public sealed class ScanOrchestrator : IScanOrchestrator
             FilesSkipped = skipped,
             Findings = findings,
             StartedAtUtc = startedAt,
-            Duration = clock.Elapsed
+            Duration = clock.Elapsed,
+            FilesExcluded = excluded,
+            ActiveExclusions = matcher.ActivePaths,
+            RejectedExclusions = matcher.RejectedPaths,
+            ExclusionsLoadFailed = exclusionsLoadFailed
         };
+    }
+
+    private ScanExclusionMatcher LoadExclusions(out bool loadFailed)
+    {
+        loadFailed = false;
+
+        if (_exclusions is null)
+        {
+            return ScanExclusionMatcher.Empty;
+        }
+
+        try
+        {
+            return ScanExclusionMatcher.Create(_exclusions.GetExclusions());
+        }
+        catch (Exception)
+        {
+            // Ne pas pouvoir lire les exclusions ne doit jamais réduire l'analyse : on analyse tout,
+            // et le bilan l'indique.
+            loadFailed = true;
+            return ScanExclusionMatcher.Empty;
+        }
     }
 
     private static IEnumerable<string> EnumerateFiles(
         IReadOnlyList<string> roots,
+        ScanExclusionMatcher matcher,
+        Action? onExcluded,
         CancellationToken cancellationToken)
     {
         foreach (string root in roots)
@@ -124,7 +160,15 @@ public sealed class ScanOrchestrator : IScanOrchestrator
 
             if (File.Exists(root))
             {
-                yield return root;
+                if (matcher.IsExcluded(root))
+                {
+                    onExcluded?.Invoke();
+                }
+                else
+                {
+                    yield return root;
+                }
+
                 continue;
             }
 
@@ -144,7 +188,15 @@ public sealed class ScanOrchestrator : IScanOrchestrator
                 while (MoveNextSafely(enumerator))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    yield return enumerator.Current;
+                    string current = enumerator.Current;
+
+                    if (matcher.IsExcluded(current))
+                    {
+                        onExcluded?.Invoke();
+                        continue;
+                    }
+
+                    yield return current;
                 }
             }
         }
@@ -189,11 +241,11 @@ public sealed class ScanOrchestrator : IScanOrchestrator
 
         public long Discovered => Interlocked.Read(ref _discovered);
 
-        public void Run(IReadOnlyList<string> roots, CancellationToken cancellationToken)
+        public void Run(IReadOnlyList<string> roots, ScanExclusionMatcher matcher, CancellationToken cancellationToken)
         {
             try
             {
-                foreach (string _ in EnumerateFiles(roots, cancellationToken))
+                foreach (string _ in EnumerateFiles(roots, matcher, null, cancellationToken))
                 {
                     Interlocked.Increment(ref _discovered);
                 }

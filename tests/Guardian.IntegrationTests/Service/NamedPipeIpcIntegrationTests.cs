@@ -6,6 +6,8 @@ using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Data;
 using Guardian.Contracts.Ipc;
+using Guardian.Contracts.Policy;
+using Guardian.Contracts.Sandbox;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.Signatures;
 using Guardian.Service.Configuration;
@@ -57,6 +59,10 @@ public class NamedPipeIpcIntegrationTests
 
             try
             {
+                var sandboxOrchestrator = host.Services.GetRequiredService<ISandboxOrchestrator>();
+                var sandboxAvailability = await sandboxOrchestrator.GetAvailabilityAsync();
+                Assert.False(string.IsNullOrWhiteSpace(sandboxAvailability.Message));
+
                 var client = new NamedPipeIpcClient(pipeName, timeout: TimeSpan.FromSeconds(5));
 
                 var ping = await client.PingAsync();
@@ -224,7 +230,17 @@ public class NamedPipeIpcIntegrationTests
 
             try
             {
+                var sandboxOrchestrator = host.Services.GetRequiredService<ISandboxOrchestrator>();
+                var sandboxAvailability = await sandboxOrchestrator.GetAvailabilityAsync();
+                Assert.False(string.IsNullOrWhiteSpace(sandboxAvailability.Message));
+
                 var client = new NamedPipeIpcClient(pipeName, timeout: TimeSpan.FromSeconds(5));
+
+                var policyStatus = await client.GetPolicyStatusAsync();
+                Assert.NotNull(policyStatus);
+                Assert.Equal("1.0.0", policyStatus.PolicyVersion);
+                Assert.Equal(AutonomyLevel.L1, policyStatus.DefaultAutonomyLevel);
+                Assert.False(policyStatus.CircuitBreakerOpen);
 
                 var (startResp, _) = await client.StartScanAsync(ScanScope.Custom, scanDir);
                 Assert.True(startResp.Success);
@@ -270,6 +286,11 @@ public class NamedPipeIpcIntegrationTests
                 Assert.NotNull(qItem);
                 Assert.False(File.Exists(canaryPath));
 
+                var threatsAfterQuarantine = await client.GetThreatsAsync();
+                Assert.NotNull(threatsAfterQuarantine);
+                Assert.Contains(threatsAfterQuarantine.Items, t =>
+                    t.DisplayName == "Canary.Integration.Test" && t.Status == ThreatStatus.Quarantined);
+
                 var listed = await client.ListQuarantineAsync();
                 Assert.NotNull(listed);
                 Assert.Contains(listed, x => x.Id == qItem.Id);
@@ -279,6 +300,11 @@ public class NamedPipeIpcIntegrationTests
                 Assert.Equal(canaryPath, restoredPath);
                 Assert.True(File.Exists(canaryPath));
 
+                var threatsAfterRestore = await client.GetThreatsAsync();
+                Assert.NotNull(threatsAfterRestore);
+                Assert.Contains(threatsAfterRestore.Items, t =>
+                    t.DisplayName == "Canary.Integration.Test" && t.Status == ThreatStatus.Restored);
+
                 var (qResp2, qItem2) = await client.QuarantineFileAsync(canaryPath, "Re-quarantine before delete");
                 Assert.True(qResp2.Success);
                 Assert.NotNull(qItem2);
@@ -287,14 +313,120 @@ public class NamedPipeIpcIntegrationTests
                 Assert.True(delResp.Success);
                 Assert.True(deleted);
 
+                var threatsAfterDelete = await client.GetThreatsAsync();
+                Assert.NotNull(threatsAfterDelete);
+                Assert.Contains(threatsAfterDelete.Items, t =>
+                    t.DisplayName == "Canary.Integration.Test" && t.Status == ThreatStatus.Resolved);
+
                 var (aiResp, answer) = await client.AskAssistantAsync("Résume l'état des détections");
                 Assert.True(aiResp.Success);
                 Assert.NotNull(answer);
                 Assert.False(string.IsNullOrWhiteSpace(answer.ResponseText));
+                Assert.Contains(answer.EvidenceItems, e => e.Contains("signaux récents analysés", StringComparison.OrdinalIgnoreCase));
 
                 var audits = await client.GetAuditEventsAsync();
                 Assert.NotNull(audits);
                 Assert.True(audits.TotalCount >= 3);
+            }
+            finally
+            {
+                await host.StopAsync();
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task NamedPipeServer_StartScanWithExclusions_ShouldExcludeValidFolderAndRejectProtectedSystemFolder()
+    {
+        var pipeName = $"Guardian.Test.Exclusions.{Guid.NewGuid():N}";
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"guardian-ipc-excl-{Guid.NewGuid():N}");
+        var scanDir = Path.Combine(tempRoot, "targets");
+        var excludedDir = Path.Combine(scanDir, "excluded");
+        var activeDir = Path.Combine(scanDir, "active");
+        var dataDir = Path.Combine(tempRoot, "data");
+        Directory.CreateDirectory(excludedDir);
+        Directory.CreateDirectory(activeDir);
+
+        try
+        {
+            const string canaryPayload = "guardian-exclusion-integration-canary-v1";
+            var canaryBytes = Encoding.UTF8.GetBytes(canaryPayload);
+            var excludedFile = Path.Combine(excludedDir, "ignored.bin");
+            var activeFile = Path.Combine(activeDir, "detected.bin");
+            await File.WriteAllBytesAsync(excludedFile, canaryBytes);
+            await File.WriteAllBytesAsync(activeFile, canaryBytes);
+            var canarySha256 = Convert.ToHexStringLower(SHA256.HashData(canaryBytes));
+
+            var builder = Host.CreateApplicationBuilder();
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["GuardianService:IpcPipeName"] = pipeName,
+                ["GuardianService:HeartbeatIntervalSeconds"] = "1",
+                ["GuardianService:HeartbeatStaleThresholdSeconds"] = "15",
+                ["GuardianService:ShutdownTimeoutSeconds"] = "5",
+                ["GuardianService:DataDirectoryOverride"] = dataDir
+            });
+            builder.Services.AddSingleton<ISignatureProvider>(new InMemorySignatureProvider(
+            [
+                new SignatureMatch
+                {
+                    SignatureId = "CANARY-EXCL-01",
+                    Sha256 = canarySha256,
+                    ThreatName = "Canary.Exclusion.Test",
+                    ThreatFamily = "Test",
+                    Severity = SignalSeverity.High
+                }
+            ]));
+            builder.Services.AddGuardianServiceCore(builder.Configuration);
+            builder.Services.AddGuardianDataStorage();
+
+            using var host = builder.Build();
+            await host.StartAsync();
+
+            try
+            {
+                var client = new NamedPipeIpcClient(pipeName, timeout: TimeSpan.FromSeconds(5));
+                var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+
+                var (startResp, _) = await client.StartScanAsync(
+                    ScanScope.Custom,
+                    scanDir,
+                    excludedFolders: [excludedDir, windowsDir]);
+                Assert.True(startResp.Success);
+
+                IpcScanStatusDto? scanStatus = null;
+                for (var attempt = 0; attempt < 60; attempt++)
+                {
+                    scanStatus = await client.GetScanStatusAsync();
+                    if (scanStatus is { IsRunning: false, LastCompletedSummary: not null })
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(50);
+                }
+
+                var summary = scanStatus?.LastCompletedSummary;
+                Assert.NotNull(summary);
+                Assert.True(summary.FilesExcluded >= 1);
+                Assert.Contains(
+                    summary.ActiveExclusions,
+                    p => string.Equals(p, Path.GetFullPath(excludedDir), StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrWhiteSpace(windowsDir))
+                {
+                    Assert.NotEmpty(summary.RejectedExclusions);
+                }
+
+                var finding = Assert.Single(summary.Findings);
+                Assert.Equal(Path.GetFullPath(activeFile), Path.GetFullPath(finding.FilePath));
             }
             finally
             {

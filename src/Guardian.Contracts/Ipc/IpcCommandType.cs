@@ -116,5 +116,10 @@ public enum IpcCommandType
     /// <summary>
     /// Récupère les événements d'audit récents du référentiel local.
     /// </summary>
-    GetAuditEvents = 21
+    GetAuditEvents = 21,
+
+    /// <summary>
+    /// Récupère l'état courant du moteur de politiques (niveau d'autonomie, disjoncteur et compteurs).
+    /// </summary>
+    GetPolicyStatus = 22
 }

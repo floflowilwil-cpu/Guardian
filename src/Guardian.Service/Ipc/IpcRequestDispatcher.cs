@@ -7,8 +7,10 @@ using Guardian.Contracts.Data;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Memory;
+using Guardian.Contracts.Policy;
 using Guardian.Contracts.Quarantine;
 using Guardian.Contracts.System;
+using Guardian.Policy;
 using Guardian.Service.Configuration;
 using Guardian.Service.Quarantine;
 using Guardian.Service.Scanning;
@@ -43,6 +45,7 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
     private readonly IThreatRepository? _threatRepository;
     private readonly IEventRepository? _eventRepository;
     private readonly IWindowsPrivilegeInspector? _privilegeInspector;
+    private readonly IPolicyEngine _policyEngine;
 
     /// <summary>
     /// Initialise le répartiteur de commandes IPC locales.
@@ -63,6 +66,7 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
     /// <param name="threatRepository">Référentiel optionnel de menaces persistées.</param>
     /// <param name="eventRepository">Référentiel optionnel d'événements et audits.</param>
     /// <param name="privilegeInspector">Inspecteur optionnel des chemins standards Windows.</param>
+    /// <param name="policyEngine">Moteur de politiques Guardian optionnel.</param>
     public IpcRequestDispatcher(
         IGuardianHealthService healthService,
         WatchdogTracker watchdogTracker,
@@ -79,7 +83,8 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
         ILocalAiAssistant? localAssistant = null,
         IThreatRepository? threatRepository = null,
         IEventRepository? eventRepository = null,
-        IWindowsPrivilegeInspector? privilegeInspector = null)
+        IWindowsPrivilegeInspector? privilegeInspector = null,
+        IPolicyEngine? policyEngine = null)
     {
         _healthService = healthService ?? throw new ArgumentNullException(nameof(healthService));
         _watchdogTracker = watchdogTracker ?? throw new ArgumentNullException(nameof(watchdogTracker));
@@ -97,6 +102,7 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
         _threatRepository = threatRepository;
         _eventRepository = eventRepository;
         _privilegeInspector = privilegeInspector;
+        _policyEngine = policyEngine ?? CreateDefaultPolicyEngine(_options.Value, ResolveQuarantineRoot(), _timeProvider);
     }
 
     /// <inheritdoc />
@@ -165,35 +171,6 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                 request.RequestId,
                 IpcErrorCode.Unauthorized,
                 "Administrator privileges are required for IPC access by current policy.",
-                now);
-        }
-
-        if (_options.Value.RequireAdminForQuarantineRestoreAndDelete &&
-            request.Command is IpcCommandType.RestoreQuarantineItem or IpcCommandType.DeleteQuarantineItem &&
-            !clientContext.IsAdministrator)
-        {
-            _logger.LogWarning(
-                "IPC admin-only quarantine command {Command} denied for non-admin client {Identity} (PID {Pid}).",
-                request.Command,
-                clientContext.IdentityName,
-                clientContext.ClientProcessId);
-
-            await AppendAuditSafeAsync(
-                new AuditEventDto(
-                    EventId: Guid.NewGuid(),
-                    TimestampUtc: now,
-                    Category: "Quarantine",
-                    Action: request.Command.ToString(),
-                    Actor: clientContext.IdentityName,
-                    Target: $"pid:{clientContext.ClientProcessId}",
-                    Succeeded: false,
-                    Details: "Denied: administrator privileges required for restore/delete."),
-                cancellationToken).ConfigureAwait(false);
-
-            return Failure(
-                request.RequestId,
-                IpcErrorCode.Unauthorized,
-                "Administrator privileges are required to restore or delete quarantined items.",
                 now);
         }
 
@@ -303,7 +280,7 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                 }
 
                 var (accepted, message, status) = await _scanCoordinator
-                    .StartScanAsync(scanPayload.Scope, scanPayload.CustomPath, CancellationToken.None)
+                    .StartScanAsync(scanPayload.Scope, scanPayload.CustomPath, scanPayload.ExcludedFolders, CancellationToken.None)
                     .ConfigureAwait(false);
 
                 var statusJson = JsonSerializer.Serialize(status, JsonOptions);
@@ -410,9 +387,17 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                     return Failure(request.RequestId, IpcErrorCode.InvalidRequest, "Target file path is invalid.", now);
                 }
 
-                if (IsProtectedSystemOrGuardianPath(fullPath, ResolveQuarantineRoot()))
+                var policyFailure = await AuthorizePolicyActionOrFailAsync(
+                    request.RequestId,
+                    PolicyAction.Quarantine,
+                    subjectPath: fullPath,
+                    destinationPath: null,
+                    clientContext,
+                    nameof(IpcCommandType.QuarantineFile),
+                    cancellationToken).ConfigureAwait(false);
+                if (policyFailure is not null)
                 {
-                    return Failure(request.RequestId, IpcErrorCode.InvalidRequest, "Quarantining protected operating system or Guardian files is prohibited.", now);
+                    return policyFailure;
                 }
 
                 if (!File.Exists(fullPath))
@@ -430,6 +415,11 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                             DetectionEngine = string.IsNullOrWhiteSpace(payload.DetectionEngine) ? GuardianServiceConstants.ServiceName : payload.DetectionEngine.Trim(),
                             ThreatName = string.IsNullOrWhiteSpace(payload.ThreatName) ? null : payload.ThreatName.Trim()
                         },
+                        cancellationToken).ConfigureAwait(false);
+
+                    await UpdateThreatStatusByFilePathSafeAsync(
+                        item.OriginalPath,
+                        ThreatStatus.Quarantined,
                         cancellationToken).ConfigureAwait(false);
 
                     await AppendAuditSafeAsync(
@@ -454,6 +444,19 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
 
             case IpcCommandType.RestoreQuarantineItem:
             {
+                var adminCheck = await AuthorizePolicyActionOrFailAsync(
+                    request.RequestId,
+                    PolicyAction.Restore,
+                    subjectPath: null,
+                    destinationPath: null,
+                    clientContext,
+                    nameof(IpcCommandType.RestoreQuarantineItem),
+                    cancellationToken).ConfigureAwait(false);
+                if (adminCheck is not null)
+                {
+                    return adminCheck;
+                }
+
                 if (_quarantineService is null)
                 {
                     return Failure(request.RequestId, IpcErrorCode.InternalError, "Quarantine service is not available.", now);
@@ -478,15 +481,28 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                         return Failure(request.RequestId, IpcErrorCode.InvalidRequest, "Restore destination path is invalid.", now);
                     }
 
-                    if (IsProtectedSystemOrGuardianPath(normalizedDestination, ResolveQuarantineRoot()))
+                    var destCheck = await AuthorizePolicyActionOrFailAsync(
+                        request.RequestId,
+                        PolicyAction.Restore,
+                        subjectPath: null,
+                        destinationPath: normalizedDestination,
+                        clientContext,
+                        nameof(IpcCommandType.RestoreQuarantineItem),
+                        cancellationToken).ConfigureAwait(false);
+                    if (destCheck is not null)
                     {
-                        return Failure(request.RequestId, IpcErrorCode.InvalidRequest, "Restoring into protected operating system or Guardian directories is prohibited.", now);
+                        return destCheck;
                     }
                 }
 
                 try
                 {
                     var restoredPath = await _quarantineService.RestoreAsync(payload.ItemId, normalizedDestination, cancellationToken).ConfigureAwait(false);
+
+                    await UpdateThreatStatusByFilePathSafeAsync(
+                        restoredPath,
+                        ThreatStatus.Restored,
+                        cancellationToken).ConfigureAwait(false);
 
                     await AppendAuditSafeAsync(
                         new AuditEventDto(
@@ -510,6 +526,19 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
 
             case IpcCommandType.DeleteQuarantineItem:
             {
+                var policyFailure = await AuthorizePolicyActionOrFailAsync(
+                    request.RequestId,
+                    PolicyAction.RemoveAfterConfirmation,
+                    subjectPath: null,
+                    destinationPath: null,
+                    clientContext,
+                    nameof(IpcCommandType.DeleteQuarantineItem),
+                    cancellationToken).ConfigureAwait(false);
+                if (policyFailure is not null)
+                {
+                    return policyFailure;
+                }
+
                 if (_quarantineService is null)
                 {
                     return Failure(request.RequestId, IpcErrorCode.InternalError, "Quarantine service is not available.", now);
@@ -524,7 +553,19 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
 
                 try
                 {
+                    string? originalPath = null;
+                    if (_threatRepository is not null)
+                    {
+                        var existingItems = await _quarantineService.ListAsync(cancellationToken).ConfigureAwait(false);
+                        originalPath = existingItems.FirstOrDefault(i => i.Id == payload.ItemId)?.OriginalPath;
+                    }
+
                     await _quarantineService.DeleteAsync(payload.ItemId, cancellationToken).ConfigureAwait(false);
+
+                    await UpdateThreatStatusByFilePathSafeAsync(
+                        originalPath,
+                        ThreatStatus.Resolved,
+                        cancellationToken).ConfigureAwait(false);
 
                     await AppendAuditSafeAsync(
                         new AuditEventDto(
@@ -564,8 +605,38 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                 IReadOnlyList<SecuritySignal> signals = [];
                 if (payload.IncludeRecentSignals)
                 {
+                    var signalList = new List<SecuritySignal>();
                     var recentEvents = await _behaviorMonitor.GetRecentEventsAsync(20, cancellationToken).ConfigureAwait(false);
-                    signals = recentEvents.Select(MapToSecuritySignal).ToArray();
+                    signalList.AddRange(recentEvents.Select(MapToSecuritySignal));
+
+                    if (_threatRepository is not null)
+                    {
+                        try
+                        {
+                            var recentThreats = await _threatRepository
+                                .QueryAsync(new ThreatQuery(Take: 5), cancellationToken)
+                                .ConfigureAwait(false);
+                            foreach (var threat in recentThreats.Items)
+                            {
+                                signalList.Add(new SecuritySignal
+                                {
+                                    SignalId = threat.ThreatId.ToString("N"),
+                                    Source = SignalSource.File,
+                                    Severity = threat.Verdict == ThreatVerdict.Malicious ? SignalSeverity.High : SignalSeverity.Medium,
+                                    Category = $"Threat:{threat.Status}",
+                                    EntityId = threat.FilePath ?? threat.DisplayName,
+                                    Description = $"Menace '{threat.DisplayName}' ({threat.Status}) détectée sur '{threat.FilePath ?? "inconnu"}' (score {threat.RiskScore}/100).",
+                                    TimestampUtc = threat.DetectedAtUtc.UtcDateTime
+                                });
+                            }
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            _logger.LogWarning(ex, "Failed to include persisted threats in assistant signal context.");
+                        }
+                    }
+
+                    signals = signalList;
                 }
 
                 var answer = await _localAssistant.AskAssistantAsync(
@@ -662,6 +733,12 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                 return Success(request.RequestId, payloadJson, _timeProvider.GetUtcNow());
             }
 
+            case IpcCommandType.GetPolicyStatus:
+            {
+                var snapshot = _policyEngine.GetStatus();
+                return Success(request.RequestId, JsonSerializer.Serialize(snapshot, JsonOptions), _timeProvider.GetUtcNow());
+            }
+
             default:
                 return Failure(request.RequestId, IpcErrorCode.UnknownCommand, $"Unsupported command '{request.Command}'.", now);
         }
@@ -671,6 +748,49 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
         _privilegeInspector is not null
             ? QuarantineDirectoryResolver.ResolvePath(_privilegeInspector, _options.Value)
             : _options.Value.QuarantineDirectoryOverride;
+
+    private async Task UpdateThreatStatusByFilePathSafeAsync(
+        string? filePath,
+        ThreatStatus newStatus,
+        CancellationToken cancellationToken)
+    {
+        if (_threatRepository is null || string.IsNullOrWhiteSpace(filePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var normalizedTarget = Path.GetFullPath(filePath);
+            var page = await _threatRepository.QueryAsync(new ThreatQuery(Take: 200), cancellationToken).ConfigureAwait(false);
+            foreach (var threat in page.Items)
+            {
+                if (string.IsNullOrWhiteSpace(threat.FilePath) || threat.Status == newStatus)
+                {
+                    continue;
+                }
+
+                string normalizedEntry;
+                try
+                {
+                    normalizedEntry = Path.GetFullPath(threat.FilePath);
+                }
+                catch
+                {
+                    normalizedEntry = threat.FilePath;
+                }
+
+                if (string.Equals(normalizedEntry, normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _threatRepository.UpdateStatusAsync(threat.ThreatId, newStatus, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Failed to synchronize ThreatRepository status to {Status}.", newStatus);
+        }
+    }
 
     private async Task AppendAuditSafeAsync(AuditEventDto auditEvent, CancellationToken cancellationToken)
     {
@@ -721,60 +841,77 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
         };
     }
 
-    private static bool IsProtectedSystemOrGuardianPath(string candidateFullPath, string? quarantineRoot)
+    private static IPolicyEngine CreateDefaultPolicyEngine(
+        GuardianServiceOptions options,
+        string? quarantineRoot,
+        TimeProvider timeProvider)
     {
-        var root = Path.GetPathRoot(candidateFullPath);
-        if (!string.IsNullOrWhiteSpace(root) &&
-            string.Equals(
-                Path.TrimEndingDirectorySeparator(candidateFullPath),
-                Path.TrimEndingDirectorySeparator(root),
-                StringComparison.OrdinalIgnoreCase))
+        var policyOptions = new PolicyEngineOptions
         {
-            return true;
+            DefaultAutonomyLevel = options.PolicyAutonomyLevel,
+            MaxAutomatedActionsPerWindow = options.PolicyMaxActionsPerMinute,
+            CircuitBreakerActionBurstThreshold = options.PolicyCircuitBreakerThreshold,
+            RequireAdminForRestoreAndDelete = options.RequireAdminForQuarantineRestoreAndDelete
+        };
+        if (!string.IsNullOrWhiteSpace(quarantineRoot))
+        {
+            policyOptions.AdditionalProtectedDirectories.Add(quarantineRoot);
         }
 
-        if (IsPathWithinOrEqual(candidateFullPath, AppContext.BaseDirectory) ||
-            IsPathWithinOrEqual(candidateFullPath, quarantineRoot))
-        {
-            return true;
-        }
-
-        if (OperatingSystem.IsWindows())
-        {
-            var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            var systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
-            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-
-            if (IsPathWithinOrEqual(candidateFullPath, windowsDir) ||
-                IsPathWithinOrEqual(candidateFullPath, systemDir) ||
-                (!string.IsNullOrWhiteSpace(programFiles) && IsPathWithinOrEqual(candidateFullPath, Path.Combine(programFiles, "Windows Defender"))) ||
-                (!string.IsNullOrWhiteSpace(programData) && IsPathWithinOrEqual(candidateFullPath, Path.Combine(programData, "Microsoft", "Windows Defender"))))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return new GuardianPolicyEngine(policyOptions, timeProvider);
     }
 
-    private static bool IsPathWithinOrEqual(string candidateFullPath, string? protectedDir)
+    private async Task<IpcResponse?> AuthorizePolicyActionOrFailAsync(
+        string requestId,
+        PolicyAction action,
+        string? subjectPath,
+        string? destinationPath,
+        IpcClientContext clientContext,
+        string auditActionName,
+        CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(protectedDir))
+        var decision = _policyEngine.EvaluateAction(new PolicyCommandEvaluationRequest
         {
-            return false;
+            RequestedAction = action,
+            SubjectPath = subjectPath,
+            DestinationPath = destinationPath,
+            ActorIdentity = clientContext.IdentityName,
+            ActorIsAdministrator = clientContext.IsAdministrator,
+            HasHumanConfirmation = true,
+            HasIndependentEvidence = true
+        });
+
+        if (decision.IsAllowed)
+        {
+            return null;
         }
 
-        var normalizedCandidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidateFullPath));
-        var normalizedProtected = Path.TrimEndingDirectorySeparator(Path.GetFullPath(protectedDir));
+        _logger.LogWarning(
+            "IPC policy denied {Command} ({RuleId}) for client {Identity} (PID {Pid}).",
+            auditActionName,
+            decision.AppliedRuleId,
+            clientContext.IdentityName,
+            clientContext.ClientProcessId);
 
-        if (string.Equals(normalizedCandidate, normalizedProtected, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
+        await AppendAuditSafeAsync(
+            new AuditEventDto(
+                EventId: Guid.NewGuid(),
+                TimestampUtc: decision.DecidedAtUtc,
+                Category: "Policy",
+                Action: auditActionName,
+                Actor: clientContext.IdentityName,
+                Target: $"pid:{clientContext.ClientProcessId}",
+                Succeeded: false,
+                Details: $"{decision.AppliedRuleId}: {decision.Reason}"),
+            cancellationToken).ConfigureAwait(false);
 
-        return normalizedCandidate.StartsWith(normalizedProtected + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-            || normalizedCandidate.StartsWith(normalizedProtected + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        return Failure(
+            requestId,
+            string.Equals(decision.AppliedRuleId, "POL-ADMIN-REQUIRED", StringComparison.Ordinal)
+                ? IpcErrorCode.Unauthorized
+                : IpcErrorCode.InvalidRequest,
+            decision.Reason,
+            decision.DecidedAtUtc);
     }
 
     private static bool TryDeserialize<T>(string? json, out T? value)

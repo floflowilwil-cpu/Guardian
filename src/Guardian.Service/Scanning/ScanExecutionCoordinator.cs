@@ -2,6 +2,7 @@ using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Data;
 using Guardian.Contracts.Ipc;
+using Guardian.Contracts.Policy;
 using Guardian.Contracts.Scanning;
 using Guardian.Service.Configuration;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,8 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
     private readonly IThreatRepository? _threatRepository;
     private readonly IEventRepository? _eventRepository;
     private readonly TimeProvider _timeProvider;
+    private readonly ServiceScanExclusionProvider? _exclusionProvider;
+    private readonly IPolicyEngine? _policyEngine;
     private readonly object _gate = new();
 
     private bool _isRunning;
@@ -40,24 +43,38 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
     /// <param name="threatRepository">Référentiel optionnel de persistance des menaces détectées.</param>
     /// <param name="eventRepository">Référentiel optionnel des événements d'audit.</param>
     /// <param name="timeProvider">Horloge injectée optionnelle.</param>
+    /// <param name="exclusionProvider">Fournisseur d'exclusions auditées optionnel.</param>
+    /// <param name="policyEngine">Moteur de politiques Guardian optionnel.</param>
     public ScanExecutionCoordinator(
         IScanOrchestrator scanOrchestrator,
         ILogger<ScanExecutionCoordinator> logger,
         IThreatRepository? threatRepository = null,
         IEventRepository? eventRepository = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        ServiceScanExclusionProvider? exclusionProvider = null,
+        IPolicyEngine? policyEngine = null)
     {
         _scanOrchestrator = scanOrchestrator ?? throw new ArgumentNullException(nameof(scanOrchestrator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _threatRepository = threatRepository;
         _eventRepository = eventRepository;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _exclusionProvider = exclusionProvider;
+        _policyEngine = policyEngine;
     }
 
     /// <inheritdoc />
     public Task<(bool Accepted, string Message, IpcScanStatusDto Status)> StartScanAsync(
         ScanScope scope,
         string? customPath,
+        CancellationToken serviceStoppingToken = default) =>
+        StartScanAsync(scope, customPath, excludedFolders: null, serviceStoppingToken);
+
+    /// <inheritdoc />
+    public Task<(bool Accepted, string Message, IpcScanStatusDto Status)> StartScanAsync(
+        ScanScope scope,
+        string? customPath,
+        IReadOnlyList<string>? excludedFolders,
         CancellationToken serviceStoppingToken = default)
     {
         if (!Enum.IsDefined(scope))
@@ -90,6 +107,8 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
             {
                 return Task.FromResult((false, "A scan is already running.", GetStatusUnsafe()));
             }
+
+            _exclusionProvider?.SetExclusions(excludedFolders);
 
             scanId = Guid.NewGuid();
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(serviceStoppingToken);
@@ -303,7 +322,33 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
                             {
                                 ["detectedFileType"] = finding.DetectedFileType ?? "Unknown"
                             }))
-                        .ToArray();
+                        .ToList();
+
+                    if (_policyEngine is not null)
+                    {
+                        var decision = _policyEngine.EvaluateThreat(new PolicyEvaluationRequest
+                        {
+                            Subject = string.IsNullOrWhiteSpace(displayName) ? "DetectedThreat" : displayName,
+                            FilePath = finding.FilePath,
+                            RiskScore = riskScore,
+                            Verdict = finding.Verdict,
+                            HasSignatureMatch = finding.Signature is not null,
+                            HasIndependentCorroboration = finding.Signature is not null && finding.HeuristicFindings.Count > 0,
+                            DetectionSources = [detectionSource]
+                        });
+
+                        evidence.Add(new ThreatEvidenceDto(
+                            EvidenceId: decision.DecisionId,
+                            ObservedAtUtc: decision.DecidedAtUtc,
+                            Kind: "Policy",
+                            Description: $"{decision.DecidedAction} ({decision.AppliedRuleId}): {decision.Reason}",
+                            Metadata: new Dictionary<string, string>
+                            {
+                                ["policyVersion"] = decision.PolicyVersion,
+                                ["autonomyLevel"] = decision.EffectiveAutonomyLevel.ToString(),
+                                ["appliedRule"] = decision.AppliedRuleId
+                            }));
+                    }
 
                     var record = new ThreatRecordDto(
                         ThreatId: Guid.NewGuid(),
@@ -332,7 +377,7 @@ public sealed class ScanExecutionCoordinator : IScanExecutionCoordinator, IDispo
             scope,
             customPath,
             succeeded: true,
-            $"Scan {scope} completed: {summary.FilesScanned} scanned, {summary.Findings.Count} finding(s).")
+            $"Scan {scope} completed: {summary.FilesScanned} scanned, {summary.Findings.Count} finding(s), {summary.FilesExcluded} excluded (activeExclusions={summary.ActiveExclusions.Count}, rejectedExclusions={summary.RejectedExclusions.Count}).")
             .ConfigureAwait(false);
     }
 

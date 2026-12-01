@@ -1,4 +1,5 @@
 using Guardian.Contracts.Ipc;
+using Guardian.Contracts.Policy;
 
 namespace Guardian.Service.Configuration;
 
@@ -76,6 +77,21 @@ public sealed class GuardianServiceOptions
     /// Exige des privilèges administrateur pour restaurer ou supprimer définitivement un élément en quarantaine.
     /// </summary>
     public bool RequireAdminForQuarantineRestoreAndDelete { get; set; } = true;
+
+    /// <summary>
+    /// Niveau d'autonomie appliqué par défaut par <see cref="IPolicyEngine"/> (<see cref="AutonomyLevel.L1"/> par défaut).
+    /// </summary>
+    public AutonomyLevel PolicyAutonomyLevel { get; set; } = AutonomyLevel.L1;
+
+    /// <summary>
+    /// Nombre maximal d'actions automatiques autorisées par fenêtre de 60 secondes dans le moteur de politiques.
+    /// </summary>
+    public int PolicyMaxActionsPerMinute { get; set; } = 10;
+
+    /// <summary>
+    /// Seuil de rafale d'actions automatiques par fenêtre ouvrant le disjoncteur de politique.
+    /// </summary>
+    public int PolicyCircuitBreakerThreshold { get; set; } = 15;
 
     /// <summary>
     /// Nom du Named Pipe local utilisé par le serveur IPC.

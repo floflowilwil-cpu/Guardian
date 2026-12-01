@@ -271,7 +271,7 @@ public sealed class GuardianPolicyEngine : IPolicyEngine
                     PolicyAction.RequireUserConfirmation,
                     isAllowed: false,
                     requiresConfirmation: true,
-                    requiresAdmin: true,
+                    requiresAdmin: false,
                     circuitBreakerTripped: false,
                     rateLimited: false,
                     ruleId: "POL-PROTECTED-SYSTEM-PATH",

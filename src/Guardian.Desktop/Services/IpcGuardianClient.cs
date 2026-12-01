@@ -35,6 +35,7 @@ public sealed class IpcGuardianClient : IGuardianClient
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
     private readonly TimeSpan _requestTimeout;
+    private readonly ExclusionStore _exclusions;
     private readonly string _assistantSessionId = Guid.NewGuid().ToString("N");
     private IReadOnlyDictionary<Guid, ThreatItem> _knownThreats = new Dictionary<Guid, ThreatItem>();
     private string? _lastError;
@@ -47,16 +48,19 @@ public sealed class IpcGuardianClient : IGuardianClient
     /// <param name="pipeName">Nom du Named Pipe local (par défaut <see cref="IpcProtocolConstants.DefaultPipeName"/>).</param>
     /// <param name="connectTimeout">Délai maximal d'établissement de connexion au pipe.</param>
     /// <param name="requestTimeout">Délai maximal d'échange d'une requête/réponse IPC.</param>
+    /// <param name="exclusions">Magasin d'exclusions locales transmises au service lors des analyses.</param>
     public IpcGuardianClient(
         IGuardianClient fallback,
         string? pipeName = null,
         TimeSpan? connectTimeout = null,
-        TimeSpan? requestTimeout = null)
+        TimeSpan? requestTimeout = null,
+        ExclusionStore? exclusions = null)
     {
         _fallback = fallback ?? throw new ArgumentNullException(nameof(fallback));
         _pipeName = string.IsNullOrWhiteSpace(pipeName) ? IpcProtocolConstants.DefaultPipeName : pipeName;
         _connectTimeout = connectTimeout ?? TimeSpan.FromMilliseconds(800);
         _requestTimeout = requestTimeout ?? TimeSpan.FromSeconds(5);
+        _exclusions = exclusions ?? ExclusionStore.Default;
     }
 
     /// <inheritdoc />
@@ -210,7 +214,10 @@ public sealed class IpcGuardianClient : IGuardianClient
         IpcResponse startResp;
         try
         {
-            var payload = JsonSerializer.Serialize(new IpcStartScanPayload(scope, kind == ScanKind.Custom ? customPath : null), JsonOptions);
+            var excludedFolders = _exclusions.Entries.Select(e => e.Path).ToArray();
+            var payload = JsonSerializer.Serialize(
+                new IpcStartScanPayload(scope, kind == ScanKind.Custom ? customPath : null, excludedFolders),
+                JsonOptions);
             startResp = await SendCommandAsync(IpcCommandType.StartScan, payload, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsPipeUnavailable(ex, ct))

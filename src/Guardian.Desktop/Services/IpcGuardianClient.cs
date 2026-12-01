@@ -5,6 +5,8 @@ using System.Text.Json;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
+using Guardian.Contracts.Network;
+using Guardian.Contracts.Quarantine;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.System;
 using Guardian.Desktop.Models;
@@ -27,6 +29,8 @@ public sealed class IpcGuardianClient : IGuardianClient
     private readonly TimeSpan _connectTimeout;
     private readonly TimeSpan _requestTimeout;
     private volatile bool _serviceConnected;
+    private IReadOnlyDictionary<Guid, ThreatItem> _knownThreats = new Dictionary<Guid, ThreatItem>();
+    private string? _lastError;
 
     /// <summary>
     /// Initialise le client IPC Named Pipes de l'interface desktop.
@@ -49,6 +53,8 @@ public sealed class IpcGuardianClient : IGuardianClient
 
     /// <inheritdoc />
     public bool IsDemo => !_serviceConnected && _fallback.IsDemo;
+
+    public string? LastError => _lastError;
 
     /// <inheritdoc />
     public async Task<GuardianSnapshot> GetSnapshotAsync(CancellationToken ct = default)
@@ -86,11 +92,25 @@ public sealed class IpcGuardianClient : IGuardianClient
             IpcCommandType.GetRecentSystemEvents,
             JsonSerializer.Serialize(50, JsonOptions),
             ct).ConfigureAwait(false);
+        var quarantinedItems = await TrySendOptionalAsync<IReadOnlyList<Guardian.Contracts.Quarantine.QuarantineItem>>(
+            IpcCommandType.ListQuarantine, null, ct).ConfigureAwait(false) ?? [];
+        var connections = await TrySendOptionalAsync<IReadOnlyList<NetworkConnectionDto>>(
+            IpcCommandType.GetActiveNetworkConnections, null, ct).ConfigureAwait(false) ?? [];
 
         var engines = BuildEngineStatuses(health, posture);
-        var threats = scanStatus?.LastCompletedSummary?.Findings is { } findings
+        var allThreats = scanStatus?.LastCompletedSummary?.Findings is { } findings
             ? findings.Select(ToThreatItem).ToArray()
             : Array.Empty<ThreatItem>();
+        var quarantinedPaths = quarantinedItems.Select(item => NormalizePath(item.OriginalPath))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var threats = allThreats.Where(item => !quarantinedPaths.Contains(NormalizePath(item.Path))).ToArray();
+        _knownThreats = threats.ToDictionary(threat => threat.Id);
+        var quarantine = quarantinedItems.Select(item => new Guardian.Desktop.Models.QuarantineItem(
+            item.Id,
+            string.IsNullOrWhiteSpace(item.ThreatName) ? Path.GetFileName(item.OriginalPath) : item.ThreatName,
+            item.QuarantinedAtUtc.ToLocalTime(),
+            RiskLevel.High)).ToArray();
+        var destinations = BuildDestinations(connections);
 
         var systemMonitorReport = health.Components.FirstOrDefault(
             c => string.Equals(c.ComponentName, "Guardian.SystemMonitor", StringComparison.OrdinalIgnoreCase));
@@ -113,11 +133,11 @@ public sealed class IpcGuardianClient : IGuardianClient
             Engines: engines,
             Threats: threats,
             BlockedThreats: threats.Length,
-            Quarantine: fallbackSnapshot.Quarantine,
+            Quarantine: quarantine,
             EventCount: recentEvents?.Count ?? 0,
-            ActiveConnections: fallbackSnapshot.ActiveConnections,
-            SuspiciousConnections: fallbackSnapshot.SuspiciousConnections,
-            Destinations: fallbackSnapshot.Destinations,
+            ActiveConnections: connections.Count,
+            SuspiciousConnections: 0,
+            Destinations: destinations,
             LastCheck: lastCheck,
             SystemInfo: BuildSystemOverview(posture, recentEvents));
     }
@@ -228,20 +248,274 @@ public sealed class IpcGuardianClient : IGuardianClient
     }
 
     /// <inheritdoc />
-    public Task<bool> QuarantineThreatAsync(Guid threatId, CancellationToken ct = default) =>
-        _fallback.QuarantineThreatAsync(threatId, ct);
+    public async Task<bool> QuarantineThreatAsync(Guid threatId, CancellationToken ct = default)
+    {
+        _lastError = null;
+        if (!_knownThreats.TryGetValue(threatId, out var threat))
+        {
+            _lastError = "Menace introuvable : actualisez la liste.";
+            return false;
+        }
+
+        var payload = JsonSerializer.Serialize(new IpcQuarantineFilePayload(
+            threat.Path,
+            string.IsNullOrWhiteSpace(threat.Behavior) ? threat.Name : threat.Behavior,
+            "Guardian.Scanner",
+            threat.Name), JsonOptions);
+        return await SendActionAsync(IpcCommandType.QuarantineFile, payload, ct).ConfigureAwait(false);
+    }
 
     /// <inheritdoc />
     public Task<bool> RestoreAsync(IEnumerable<Guid> ids, CancellationToken ct = default) =>
-        _fallback.RestoreAsync(ids, ct);
+        RunQuarantineItemsAsync(ids, IpcCommandType.RestoreQuarantineItem, ct);
 
     /// <inheritdoc />
     public Task<bool> DeleteAsync(IEnumerable<Guid> ids, CancellationToken ct = default) =>
-        _fallback.DeleteAsync(ids, ct);
+        RunQuarantineItemsAsync(ids, IpcCommandType.DeleteQuarantineItem, ct);
 
     /// <inheritdoc />
-    public Task<string?> AskAssistantAsync(string prompt, CancellationToken ct = default) =>
-        _fallback.AskAssistantAsync(prompt, ct);
+    public async Task<string?> AskAssistantAsync(string prompt, CancellationToken ct = default)
+    {
+        try
+        {
+            var payload = JsonSerializer.Serialize(new IpcAskAssistantPayload(prompt), JsonOptions);
+            var response = await SendCommandAsync(IpcCommandType.AskAssistant, payload, ct).ConfigureAwait(false);
+            if (response.Success && !string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                var answer = JsonSerializer.Deserialize<Guardian.Contracts.AI.Models.AssistantResponse>(response.PayloadJson, JsonOptions);
+                _serviceConnected = true;
+                return answer?.ResponseText;
+            }
+        }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+        }
+
+        return await _fallback.AskAssistantAsync(prompt, ct).ConfigureAwait(false);
+    }
+
+    public async Task<Guardian.Contracts.AI.Models.EmberDetectionResult?> AnalyzeEmberFileAsync(string filePath, CancellationToken ct = default)
+    {
+        try
+        {
+            var payload = JsonSerializer.Serialize(new IpcAnalyzeEmberFilePayload(filePath), JsonOptions);
+            var response = await SendCommandAsync(IpcCommandType.AnalyzeEmberFile, payload, ct).ConfigureAwait(false);
+            _serviceConnected = true;
+            if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                _lastError = response.ErrorMessage;
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<Guardian.Contracts.AI.Models.EmberDetectionResult>(response.PayloadJson, JsonOptions);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return null;
+        }
+    }
+
+    public async Task<Guardian.Contracts.AI.Models.ThreatGraph?> CorrelateRecentSignalsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var response = await SendCommandAsync(IpcCommandType.CorrelateRecentSignals, null, ct).ConfigureAwait(false);
+            _serviceConnected = true;
+            if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                _lastError = response.ErrorMessage;
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<Guardian.Contracts.AI.Models.ThreatGraph>(response.PayloadJson, JsonOptions);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return null;
+        }
+    }
+
+    public async Task<Guardian.Contracts.Updates.UpdateCheckResultDto?> CheckForUpdatesAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var response = await SendCommandAsync(IpcCommandType.CheckForUpdates, null, ct).ConfigureAwait(false);
+            _serviceConnected = true;
+            if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+            {
+                _lastError = response.ErrorMessage;
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<Guardian.Contracts.Updates.UpdateCheckResultDto>(response.PayloadJson, JsonOptions);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return null;
+        }
+    }
+
+    public async Task<Guardian.Contracts.Updates.UpdateStagedPackageDto?> DownloadUpdateAsync(
+        Guardian.Contracts.Updates.UpdateComponentInfoDto component,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        _lastError = null;
+        var payload = JsonSerializer.Serialize(new IpcDownloadUpdatePayload(
+            component.Kind, component.Name, component.AvailableVersion ?? string.Empty), JsonOptions);
+        IpcResponse response;
+        try
+        {
+            response = await SendCommandAsync(IpcCommandType.DownloadUpdate, payload, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return null;
+        }
+        _serviceConnected = true;
+        if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
+        {
+            _lastError = response.ErrorMessage;
+            return null;
+        }
+
+        var job = JsonSerializer.Deserialize<Guardian.Contracts.Updates.UpdateDownloadJobDto>(response.PayloadJson, JsonOptions);
+        if (job is null)
+        {
+            _lastError = "The update service returned an invalid download job.";
+            return null;
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(15));
+        while (job.State is Guardian.Contracts.Updates.UpdateDownloadJobState.Queued or
+               Guardian.Contracts.Updates.UpdateDownloadJobState.Downloading)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), deadline.Token).ConfigureAwait(false);
+            var pollPayload = JsonSerializer.Serialize(new IpcUpdateDownloadJobPayload(job.JobId), JsonOptions);
+            IpcResponse poll;
+            try
+            {
+                poll = await SendCommandAsync(IpcCommandType.GetUpdateDownloadJob, pollPayload, deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                _lastError = "Le délai maximal du téléchargement signé a été dépassé.";
+                return null;
+            }
+            catch (Exception ex) when (IsPipeUnavailable(ex, deadline.Token))
+            {
+                _serviceConnected = false;
+                _lastError = "Le service Guardian est injoignable via IPC.";
+                return null;
+            }
+            if (!poll.Success || string.IsNullOrWhiteSpace(poll.PayloadJson))
+            {
+                _lastError = poll.ErrorMessage ?? "Could not read update download progress.";
+                return null;
+            }
+
+            job = JsonSerializer.Deserialize<Guardian.Contracts.Updates.UpdateDownloadJobDto>(poll.PayloadJson, JsonOptions)
+                ?? throw new InvalidDataException("The update service returned an invalid download job status.");
+        }
+
+        if (job.State != Guardian.Contracts.Updates.UpdateDownloadJobState.Completed || job.Package is null)
+        {
+            _lastError = job.Error ?? "Signed update download failed.";
+            return null;
+        }
+
+        return job.Package;
+    }
+
+    private async Task<bool> RunQuarantineItemsAsync(IEnumerable<Guid> ids, IpcCommandType command, CancellationToken ct)
+    {
+        _lastError = null;
+        var selectedIds = ids.Distinct().ToArray();
+        if (selectedIds.Length == 0)
+        {
+            _lastError = "Sélectionnez au moins un élément.";
+            return false;
+        }
+
+        foreach (var id in selectedIds)
+        {
+            var payload = JsonSerializer.Serialize(new IpcQuarantineItemIdPayload(id), JsonOptions);
+            if (!await SendActionAsync(command, payload, ct).ConfigureAwait(false))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<bool> SendActionAsync(IpcCommandType command, string? payload, CancellationToken ct)
+    {
+        try
+        {
+            var response = await SendCommandAsync(command, payload, ct).ConfigureAwait(false);
+            _serviceConnected = true;
+            if (!response.Success)
+            {
+                _lastError = response.ErrorMessage ?? "Le service a refusé la demande.";
+                return false;
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (IsPipeUnavailable(ex, ct))
+        {
+            _serviceConnected = false;
+            _lastError = "Le service Guardian est injoignable via IPC.";
+            return false;
+        }
+    }
+
+    private static IReadOnlyList<NetworkDestination> BuildDestinations(IReadOnlyList<NetworkConnectionDto> connections)
+    {
+        var remotes = connections
+            .Where(connection => !string.IsNullOrWhiteSpace(connection.RemoteAddress))
+            .GroupBy(connection => connection.RemoteAddress!, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new { Address = group.Key, Count = group.Count() })
+            .OrderByDescending(item => item.Count)
+            .ThenBy(item => item.Address, StringComparer.OrdinalIgnoreCase)
+            .Take(5)
+            .ToArray();
+        var total = remotes.Sum(item => item.Count);
+        if (total == 0)
+        {
+            return [];
+        }
+
+        return remotes.Select(item => new NetworkDestination(
+            item.Address,
+            (int)Math.Round(item.Count * 100d / total),
+            IsSafe: false)).ToArray();
+    }
+
+    private static string NormalizePath(string path)
+    {
+        try { return Path.GetFullPath(path); }
+        catch (Exception) { return path; }
+    }
 
     private async Task<T?> TrySendOptionalAsync<T>(
         IpcCommandType command,

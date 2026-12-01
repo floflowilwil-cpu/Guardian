@@ -55,11 +55,35 @@ Ensuite :
 - Rotation : publier la nouvelle clé publique dans une version de Guardian, signer avec l'ancienne puis la nouvelle pendant la transition, révoquer l'ancienne (`IsRevoked`).
 - Un jeu de clés vide, en double, non P-256 ou invalide est refusé au démarrage du vérificateur.
 
+### Outil de signature
+
+`tools/Guardian.UpdateSigner` signe les octets exacts d'un manifeste déjà écrit et produit `manifest.sig.json` au format attendu.
+Il refuse les clés qui ne sont pas ECDSA P-256, les manifestes mal formés ou invalides selon `UpdateManifestVerifier`,
+et n'écrase jamais un fichier de signature existant. La clé privée est lue depuis
+`GUARDIAN_UPDATE_SIGNING_PRIVATE_KEY_PEM` : elle ne doit apparaître ni dans les arguments de processus, ni dans Git, ni dans les journaux.
+
+Exemple local de développement PowerShell :
+
+```powershell
+$env:GUARDIAN_UPDATE_SIGNING_PRIVATE_KEY_PEM = Get-Content `
+  (Join-Path $env:USERPROFILE 'GuardianSigning\UpdateKey\guardian-update-private.pem') -Raw
+dotnet run --project tools/Guardian.UpdateSigner -- `
+  guardian-update-dev-2026-12 `
+  C:\GuardianData\Guardian\release\manifest.json `
+  C:\GuardianData\Guardian\release\manifest.sig.json
+Remove-Item Env:GUARDIAN_UPDATE_SIGNING_PRIVATE_KEY_PEM
+```
+
+La clé intégrée `guardian-update-dev-2026-12` est réservée au développement. Avant toute publication, l'équipe doit la remplacer
+par une clé de publication qu'elle contrôle et conserver sa partie privée dans un secret de CI ou un coffre dédié.
+
 ## 5. Reste à faire (temps 2)
 
-- Choix de l'hébergement des manifestes (décision d'équipe) et source HTTPS (hôtes approuvés, tailles bornées).
-- Téléchargement atomique (fichier temporaire, vérification, remplacement), conservation de la version précédente, retour arrière.
-- Mémorisation du dernier numéro de séquence accepté et de l'historique (`Settings`, `UpdateHistory`).
-- Implémentation de `IUpdateService`, journal d'audit et commandes IPC (avec Développeur 4).
-- Outil de signature côté publication (hors du dépôt applicatif ; clé privée hors Git).
+- Décision de l'équipe sur l'hébergement et configuration de `Updates:ManifestUri` vers une URL HTTPS se terminant par `manifest.json`.
+- L'interface peut vérifier le manifeste signé et demander le téléchargement d'un composant publié. Le service télécharge en tâche asynchrone, vérifie taille et SHA-256, puis le place en staging; il ne l'installe pas.
+- Le dernier numéro de séquence accepté est conservé sous `%ProgramData%\Guardian\updates\sequence-state.json` pour rejeter les manifestes plus anciens.
+- Commandes IPC en place : `CheckForUpdates`, `DownloadUpdate`, `GetUpdateDownloadJob`. Le téléchargement et l'installation atomiques, l'installateur privilégié, la conservation de l'ancienne version, le rollback et l'historique restent à implémenter.
+- `Guardian.UpdateSigner` est intégré pour signer les octets exacts; il vérifie que la clé privée correspond à une clé publique de confiance embarquée.
 - Mises à jour de l'application elle-même : vérifiées puis confiées à l'installateur, jamais remplacées par le service en cours d'exécution.
+
+La configuration réseau est absente par défaut, donc l'écran Mises à jour indique la capacité indisponible jusqu'à ce que l'équipe publie le manifeste et configure `Updates:ManifestUri`. Ne pas déployer la clé de développement comme clé de publication.

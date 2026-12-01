@@ -6,7 +6,6 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -15,12 +14,7 @@
             <TextBlock Text="{loc:Loc 'Activité réseau'}" Style="{StaticResource PageTitle}" Margin="0" VerticalAlignment="Center"/>
         </StackPanel>
 
-        <!-- Carte stylisée des connexions -->
-        <Border Grid.Row="1" Style="{StaticResource Card}" Height="190">
-            <Image Source="/Assets/map.png" RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform"/>
-        </Border>
-
-        <UniformGrid Grid.Row="2" Columns="2" Margin="0,14,0,0">
+        <UniformGrid Grid.Row="1" Columns="2" Margin="0,0,0,0">
             <Border Style="{StaticResource Card}" Margin="0,0,7,0">
                 <StackPanel>
                     <TextBlock Text="{loc:Loc 'Connexions actives'}" Style="{StaticResource MutedText}"/>
@@ -30,15 +24,16 @@
             <Border Style="{StaticResource Card}" Margin="7,0,0,0">
                 <StackPanel>
                     <TextBlock Text="{loc:Loc 'Connexions suspectes'}" Style="{StaticResource MutedText}"/>
-                    <TextBlock Text="{Binding Suspicious}" FontSize="26" FontWeight="SemiBold" Margin="0,4,0,0"
+                    <TextBlock Text="{Binding SuspiciousDisplay}" FontSize="18" FontWeight="SemiBold" Margin="0,8,0,0"
                                Foreground="{DynamicResource DangerBrush}"/>
                 </StackPanel>
             </Border>
         </UniformGrid>
 
-        <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,14,0,0" VerticalAlignment="Top">
+        <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,14,0,0" VerticalAlignment="Top">
             <StackPanel>
-                <TextBlock Text="{loc:Loc 'Principales destinations'}" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                <TextBlock Text="{loc:Loc 'Principales destinations'}" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                <TextBlock Text="{loc:Loc 'Destinations vues sur les connexions TCP actives; réputation non évaluée.'}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
                 <TextBlock Text="{loc:Loc 'Aucune donnée réseau disponible.'}" Style="{StaticResource MutedText}"
                            Visibility="{Binding HasData, Converter={StaticResource InverseBoolToVisibility}}"/>
                 <ItemsControl ItemsSource="{Binding Destinations}">

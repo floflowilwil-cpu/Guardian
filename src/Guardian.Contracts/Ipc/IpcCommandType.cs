@@ -116,5 +116,23 @@ public enum IpcCommandType
     /// <summary>
     /// Récupère les événements d'audit récents du référentiel local.
     /// </summary>
-    GetAuditEvents = 21
+    GetAuditEvents = 21,
+
+    /// <summary>Analyse un fichier avec EMBER v2 sans déclencher d'action automatique.</summary>
+    AnalyzeEmberFile = 22,
+
+    /// <summary>Retourne l'inventaire TCP actif observé par le service.</summary>
+    GetActiveNetworkConnections = 23,
+
+    /// <summary>Construit un graphe à partir des signaux récents observés par le service.</summary>
+    CorrelateRecentSignals = 24,
+
+    /// <summary>Vérifie le manifeste signé configuré et liste les composants disponibles.</summary>
+    CheckForUpdates = 25,
+
+    /// <summary>Télécharge un composant référencé dans le manifeste signé vers la zone de staging.</summary>
+    DownloadUpdate = 26,
+
+    /// <summary>Retourne l'état d'un téléchargement de mise à jour asynchrone.</summary>
+    GetUpdateDownloadJob = 27
 }

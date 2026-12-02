@@ -67,15 +67,107 @@ public sealed class WindowsPrivilegeInspector : IWindowsPrivilegeInspector
             UiPreferencesDirectory: Path.Combine(localAppDataRoot, "Guardian"));
     }
 
+    /// <summary>
+    /// Formate le libellé d'édition Windows à partir du registre en corrigeant la détection Windows 11 (build >= 22000).
+    /// </summary>
+    public static string FormatWindowsEdition(
+        string? productName,
+        string? editionId,
+        string? buildNumber,
+        string? displayVersion = null,
+        string? installationType = null)
+    {
+        var trimmedProduct = productName?.Trim();
+        var trimmedEditionId = editionId?.Trim();
+        var trimmedDisplayVersion = displayVersion?.Trim();
+        var trimmedInstallationType = installationType?.Trim();
+
+        var isServer = (!string.IsNullOrWhiteSpace(trimmedProduct) &&
+                        trimmedProduct.Contains("Server", StringComparison.OrdinalIgnoreCase)) ||
+                       string.Equals(trimmedInstallationType, "Server", StringComparison.OrdinalIgnoreCase);
+
+        var hasValidBuild = int.TryParse(buildNumber?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedBuild);
+        var normalizedProduct = !string.IsNullOrWhiteSpace(trimmedProduct) &&
+                                !isServer &&
+                                hasValidBuild &&
+                                parsedBuild >= 22000
+            ? trimmedProduct.Replace("Windows 10", "Windows 11", StringComparison.OrdinalIgnoreCase)
+            : trimmedProduct;
+
+        string edition;
+        if (!string.IsNullOrWhiteSpace(normalizedProduct))
+        {
+            edition = normalizedProduct;
+            if (!string.IsNullOrWhiteSpace(trimmedEditionId) &&
+                !IsRedundantEditionId(normalizedProduct, trimmedEditionId))
+            {
+                edition = $"{edition} ({trimmedEditionId})";
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(trimmedEditionId))
+        {
+            edition = trimmedEditionId;
+        }
+        else
+        {
+            return "Unknown";
+        }
+
+        if (!string.IsNullOrWhiteSpace(trimmedDisplayVersion) &&
+            !edition.Contains(trimmedDisplayVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            edition = $"{edition} {trimmedDisplayVersion}";
+        }
+
+        return edition;
+    }
+
+    /// <summary>
+    /// Formate la chaîne de version Windows NT en incluant le numéro de build et le correctif UBR réel.
+    /// </summary>
+    public static string FormatOsVersion(Version osVersion, string? buildNumber, int? ubr)
+    {
+        ArgumentNullException.ThrowIfNull(osVersion);
+
+        var resolvedBuild = int.TryParse(buildNumber?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedBuild) && parsedBuild > 0
+            ? parsedBuild
+            : osVersion.Build;
+
+        var revision = ubr is >= 0 ? ubr.Value : Math.Max(0, osVersion.Revision);
+        return $"Microsoft Windows NT {osVersion.Major}.{osVersion.Minor}.{resolvedBuild}.{revision}";
+    }
+
+    private static bool IsRedundantEditionId(string productName, string editionId)
+    {
+        if (productName.Contains(editionId, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.Equals(editionId, "Professional", StringComparison.OrdinalIgnoreCase) &&
+            productName.Contains("Pro", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.Equals(editionId, "Core", StringComparison.OrdinalIgnoreCase) &&
+            productName.Contains("Home", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     [SupportedOSPlatform("windows")]
     private static WindowsEnvironmentInfo GetWindowsEnvironmentInfo()
     {
-        var (edition, buildNumber) = ReadWindowsVersionMetadata();
+        var (edition, buildNumber, ubr) = ReadWindowsVersionMetadata();
         var (privilegeLevel, isElevated, identityName) = ReadCurrentPrivilege();
 
         return new WindowsEnvironmentInfo(
             IsWindows: true,
-            OsVersion: global::System.Environment.OSVersion.VersionString,
+            OsVersion: FormatOsVersion(global::System.Environment.OSVersion.Version, buildNumber, ubr),
             WindowsEdition: edition,
             BuildNumber: buildNumber,
             Is64BitOperatingSystem: global::System.Environment.Is64BitOperatingSystem,
@@ -85,7 +177,7 @@ public sealed class WindowsPrivilegeInspector : IWindowsPrivilegeInspector
     }
 
     [SupportedOSPlatform("windows")]
-    private static (string Edition, string BuildNumber) ReadWindowsVersionMetadata()
+    private static (string Edition, string BuildNumber, int? Ubr) ReadWindowsVersionMetadata()
     {
         var fallbackBuild = global::System.Environment.OSVersion.Version.Build.ToString(CultureInfo.InvariantCulture);
 
@@ -95,40 +187,24 @@ public sealed class WindowsPrivilegeInspector : IWindowsPrivilegeInspector
             using var currentVersion = baseKey.OpenSubKey(CurrentVersionSubKey, writable: false);
             if (currentVersion is null)
             {
-                return ("Unknown", fallbackBuild);
+                return ("Unknown", fallbackBuild, null);
             }
 
             var productName = currentVersion.GetValue("ProductName") as string;
             var editionId = currentVersion.GetValue("EditionID") as string;
+            var displayVersion = currentVersion.GetValue("DisplayVersion") as string;
+            var installationType = currentVersion.GetValue("InstallationType") as string;
             var build = currentVersion.GetValue("CurrentBuildNumber") as string
                 ?? currentVersion.GetValue("CurrentBuild") as string
                 ?? fallbackBuild;
+            var ubr = currentVersion.GetValue("UBR") is int ubrValue ? ubrValue : (int?)null;
 
-            string edition;
-            if (!string.IsNullOrWhiteSpace(productName) && !string.IsNullOrWhiteSpace(editionId))
-            {
-                edition = productName.Contains(editionId, StringComparison.OrdinalIgnoreCase)
-                    ? productName
-                    : $"{productName} ({editionId})";
-            }
-            else if (!string.IsNullOrWhiteSpace(editionId))
-            {
-                edition = editionId;
-            }
-            else if (!string.IsNullOrWhiteSpace(productName))
-            {
-                edition = productName;
-            }
-            else
-            {
-                edition = "Unknown";
-            }
-
-            return (edition, build);
+            var edition = FormatWindowsEdition(productName, editionId, build, displayVersion, installationType);
+            return (edition, build, ubr);
         }
         catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
         {
-            return ("Unknown (RequiresElevation)", fallbackBuild);
+            return ("Unknown (RequiresElevation)", fallbackBuild, null);
         }
     }
 

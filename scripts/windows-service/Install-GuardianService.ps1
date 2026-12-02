@@ -74,6 +74,19 @@ if (Test-IsUnsafeSystemRoot -CandidatePath $resolvedDataRoot) {
     throw "Refusing to apply restrictive ACLs to system directory '$resolvedDataRoot'."
 }
 
+$resolvedServiceDirectory = Split-Path -Parent $resolvedBinary
+$productionSettingsPath = Join-Path $resolvedServiceDirectory 'appsettings.Production.json'
+$emberModelPath = Join-Path $resolvedDataRoot 'models\guardian-ember-v2.onnx'
+$productionSettings = @{
+    AI = @{
+        EmberV2ModelPath = $emberModelPath
+    }
+} | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText(
+    $productionSettingsPath,
+    $productionSettings,
+    [System.Text.UTF8Encoding]::new($false))
+
 $subDirectories = @('config', 'data', 'quarantine', 'signatures', 'models', 'logs', 'backup')
 
 if ($PSCmdlet.ShouldProcess($resolvedDataRoot, 'Create Guardian data directories and apply restrictive ACLs')) {

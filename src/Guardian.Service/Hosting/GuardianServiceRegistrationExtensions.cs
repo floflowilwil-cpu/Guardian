@@ -170,7 +170,13 @@ public static class GuardianServiceRegistrationExtensions
             anomalyDetector: sp.GetRequiredService<IsolationForestAnomalyDetector>(),
             securityGuard: sp.GetRequiredService<IAiSecurityGuard>()));
         services.TryAddSingleton<IModelRegistry>(sp => new ModelRegistry(sp.GetRequiredService<IThreatClassifier>()));
-        services.TryAddSingleton<ILocalAiAssistant>(sp => new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
+        services.TryAddSingleton(
+            configuration.GetSection("Assistant:LlamaCpp").Get<LlamaCppAssistantOptions>() ?? new LlamaCppAssistantOptions());
+        services.TryAddSingleton<LlamaCppAssistantService>(sp => new LlamaCppAssistantService(
+            new HttpClient { Timeout = TimeSpan.FromMinutes(5) },
+            sp.GetRequiredService<IAiSecurityGuard>(),
+            sp.GetRequiredService<LlamaCppAssistantOptions>()));
+        services.TryAddSingleton<ILocalAiAssistant>(sp => sp.GetRequiredService<LlamaCppAssistantService>());
         services.TryAddSingleton<AiHealthService>();
 
         services.TryAddSingleton<IHyperVDetector, RegistryHyperVDetector>();

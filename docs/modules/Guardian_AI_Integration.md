@@ -1,20 +1,43 @@
-# Intégration du modèle EMBER v2
+# Intégration des modèles IA Guardian
 
-## Chemin d'exécution
+## Assistant conversationnel local
+
+EMBER est un classifieur de fichiers PE : il estime si un binaire ressemble à un logiciel malveillant. Il ne génère pas de conversation. L'assistant de chat utilise séparément un modèle de langage GGUF exécuté localement par llama.cpp. Il n'existe plus de réponse conversationnelle de secours prédéfinie : si llama.cpp ou le modèle manque, Guardian affiche l'erreur réelle.
+
+Le service appelle `POST http://127.0.0.1:8080/v1/chat/completions`, l'API de chat compatible OpenAI de llama.cpp. L'alias configuré est `Assistant:LlamaCpp:Model` (par défaut `guardian-assistant`). Les signaux récents sont transmis comme données non fiables et ne peuvent déclencher aucune action système. Le serveur est limité à la boucle locale pour empêcher l'envoi des données de sécurité vers un hôte distant.
+
+### Installation et démarrage Windows
+
+Dans PowerShell, installer llama.cpp et lancer le modèle GGUF instruct Q4_K_M de 4 milliards de paramètres (environ 2,5 Go) :
+
+```powershell
+winget install --id ggml.llamacpp --exact --source winget
+$llamaPackage = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory | Where-Object Name -Like 'ggml.llamacpp*' | Select-Object -First 1
+& (Join-Path $llamaPackage.FullName 'llama-server.exe') --hf-repo ggml-org/Qwen3-4B-GGUF:Q4_K_M --host 127.0.0.1 --port 8080 --alias guardian-assistant -c 4096
+```
+
+Laisser cette fenêtre ouverte pendant l'utilisation. Vérifier l'API dans un second PowerShell :
+
+```powershell
+$body = @{ model = 'guardian-assistant'; stream = $false; messages = @(@{ role = 'user'; content = 'Réponds simplement : prêt' }) } | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8080/v1/chat/completions' -ContentType 'application/json' -Body $body
+```
+
+Après le démarrage du serveur, redémarrer `GuardianService`. Si un autre GGUF est choisi, fournir son chemin à `llama serve -m <chemin-modele.gguf>` et garder l'alias `guardian-assistant`, ou modifier `Assistant__LlamaCpp__Model` pour qu'il corresponde à `--alias`. Le service Windows rejoint llama.cpp par loopback; le modèle n'a pas besoin d'être installé dans le profil du compte de service.
+
+Le Qwen3 4B Q4_K_M est un choix de départ qui tient mieux dans la mémoire disponible qu'un modèle 8B; la mémoire d'inférence s'ajoute aux 2,5 Go de poids. Les modèles GGUF sont téléchargés séparément de Guardian. La confiance retournée par Guardian est zéro/non calibrée et ne mesure pas la fiabilité du texte généré.
+
+## Classifieur EMBER v2
 
 1. `Guardian.Service` charge le fichier ONNX configuré par `AI:EmberV2ModelPath` au démarrage.
 2. `Guardian.Desktop` envoie un chemin de fichier au service par le Named Pipe authentifié.
 3. Le service borne la taille du fichier, extrait le vecteur EMBER v2 et calcule le score avec ONNX Runtime.
 4. Il retourne l'empreinte, le schéma, la version du modèle et le score brut. Le score n'est pas calibré et ne déclenche aucune quarantaine ni aucun blocage automatique.
 
-Pour activer cette fonction, placer le modèle ONNX validé dans un répertoire accessible en lecture au compte de service Guardian, puis définir `AI:EmberV2ModelPath` dans la configuration du service, par exemple via la variable d'environnement Windows `AI__EmberV2ModelPath`. Redémarrer ensuite le service. Si le fichier manque ou si la valeur est vide, le service démarre sans l'endpoint EMBER; l'interface affiche que le modèle n'est pas configuré.
+Pour activer cette fonction, placer le modèle ONNX validé dans un répertoire accessible en lecture au compte de service Guardian, puis définir `AI:EmberV2ModelPath` dans la configuration du service, par exemple via la variable d'environnement Windows `AI__EmberV2ModelPath`. Redémarrer ensuite le service. Si le fichier manque ou si la valeur est vide, le service démarre sans l'endpoint EMBER; l'interface indique que le modèle n'est pas configuré.
 
-La commande **Analyser avec EMBER v2** apparaît dans le Centre des menaces et analyse le chemin de la menace sélectionnée. La commande **Corréler les signaux** construit un graphe à partir des événements système et réseau récents que le service a effectivement collectés. Les liens fondés sur une valeur de corrélation partagée sont indiqués avec leur preuve; une simple proximité temporelle n'est qu'une observation à faible confiance.
+La commande **Analyser avec EMBER v2** apparaît dans le Centre des menaces et analyse le chemin de la menace sélectionnée. La commande **Corréler les signaux** construit un graphe à partir des événements système et réseau récents observés par le service.
 
-## Réseau
+## Réseau et IPC
 
-L'écran Réseau affiche l'inventaire réel des connexions TCP actives lu dans la table de connexions Windows. Les adresses distantes sont agrégées pour l'affichage. L'attribution processus, la réputation d'adresse, DNS/TLS passifs et les modifications du pare-feu ne sont pas prétendues disponibles par cette première source; l'interface indique donc que les connexions suspectes ne sont pas évaluées.
-
-## Interface et IPC
-
-Les commandes sont déclarées dans `Guardian.Contracts.Ipc.IpcCommandType` et traitées par le dispatcher existant : `AnalyzeEmberFile`, `CorrelateRecentSignals`, `GetActiveNetworkConnections`, `CheckForUpdates`, `DownloadUpdate` et `GetUpdateDownloadJob`. Aucune seconde instance de serveur IPC n'est créée. La quarantaine de l'interface utilise aussi les commandes IPC du service.
+L'écran Réseau affiche les connexions TCP actives lues dans la table Windows. L'attribution processus et la réputation d'adresse ne sont pas évaluées. Les commandes sont traitées par le dispatcher IPC existant; aucune seconde instance de serveur IPC n'est créée. La quarantaine de l'interface passe également par le service.

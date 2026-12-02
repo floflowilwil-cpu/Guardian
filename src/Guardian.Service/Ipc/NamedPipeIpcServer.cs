@@ -357,7 +357,10 @@ public sealed class NamedPipeIpcServer : BackgroundService, IMonitoredComponent
                 }
 
                 using var dispatchCts = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
-                dispatchCts.CancelAfter(readTimeout);
+                var dispatchTimeout = request.Command == IpcCommandType.AskAssistant
+                    ? TimeSpan.FromSeconds(options.AssistantInferenceTimeoutSeconds)
+                    : readTimeout;
+                dispatchCts.CancelAfter(dispatchTimeout);
 
                 clientContext ??= IpcClientIdentityReader.ReadClientContext(pipeStream);
                 var response = await _dispatcher

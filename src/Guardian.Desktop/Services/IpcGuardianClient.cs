@@ -29,7 +29,7 @@ namespace Guardian.Desktop.Services;
 public sealed class IpcGuardianClient : IGuardianClient
 {
     private const int MaxAssistantQueryLength = 4000;
-    private static readonly TimeSpan AssistantRequestTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan AssistantRequestTimeout = TimeSpan.FromMinutes(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IGuardianClient _fallback;
@@ -102,6 +102,10 @@ public sealed class IpcGuardianClient : IGuardianClient
 
         var scanStatus = await TrySendOptionalAsync<IpcScanStatusDto>(IpcCommandType.GetScanStatus, null, ct).ConfigureAwait(false);
         var posture = await TrySendOptionalAsync<WindowsSecurityPostureDto>(IpcCommandType.GetSecurityPosture, null, ct).ConfigureAwait(false);
+        var policy = await TrySendOptionalAsync<Guardian.Contracts.Policy.PolicyStatusSnapshot>(
+            IpcCommandType.GetPolicyStatus,
+            null,
+            ct).ConfigureAwait(false);
         var recentEvents = await TrySendOptionalAsync<IReadOnlyList<SystemSecurityEventDto>>(
             IpcCommandType.GetRecentSystemEvents,
             JsonSerializer.Serialize(50, JsonOptions),
@@ -194,8 +198,21 @@ public sealed class IpcGuardianClient : IGuardianClient
             SuspiciousConnections: 0,
             Destinations: BuildDestinations(connections),
             LastCheck: lastCheck,
-            SystemInfo: BuildSystemOverview(posture, recentEvents));
+            SystemInfo: BuildSystemOverview(posture, recentEvents),
+            PolicyInfo: policy is null ? null : MapPolicy(policy));
     }
+
+    private static PolicyOverview MapPolicy(Guardian.Contracts.Policy.PolicyStatusSnapshot p) =>
+        new(
+            p.PolicyVersion,
+            (int)p.DefaultAutonomyLevel,
+            p.TotalEvaluations,
+            p.DeniedCount,
+            p.RateLimitedCount,
+            p.CircuitBreakerOpen,
+            p.ActionsInCurrentWindow,
+            p.MaxActionsPerWindow,
+            p.WindowSeconds);
 
     /// <inheritdoc />
     public async Task<bool> StartScanAsync(
@@ -381,7 +398,9 @@ public sealed class IpcGuardianClient : IGuardianClient
 
             if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
             {
-                return Loc.T("L'assistant local n'est pas disponible pour le moment.");
+                return string.IsNullOrWhiteSpace(response.ErrorMessage)
+                    ? Loc.T("L'assistant local n'est pas disponible pour le moment.")
+                    : response.ErrorMessage;
             }
 
             var answer = JsonSerializer.Deserialize<AssistantResponseDto>(response.PayloadJson, JsonOptions);

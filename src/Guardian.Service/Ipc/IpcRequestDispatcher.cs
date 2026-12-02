@@ -21,6 +21,7 @@ using Guardian.Service.Watchdog;
 using Guardian.Updater;
 using Guardian.Windows.Environment;
 using Guardian.AI.Classification;
+using Guardian.AI.Assistant;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -802,14 +803,34 @@ public sealed class IpcRequestDispatcher : IIpcRequestDispatcher
                     signals = signalList;
                 }
 
-                var answer = await _localAssistant.AskAssistantAsync(
-                    new AssistantRequest
-                    {
-                        Query = payload.Query,
-                        SessionId = payload.SessionId,
-                        RecentSignals = signals
-                    },
-                    cancellationToken).ConfigureAwait(false);
+                AssistantResponse answer;
+                try
+                {
+                    answer = await _localAssistant.AskAssistantAsync(
+                        new AssistantRequest
+                        {
+                            Query = payload.Query,
+                            SessionId = payload.SessionId,
+                            RecentSignals = signals
+                        },
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (AssistantBackendUnavailableException ex)
+                {
+                    _logger.LogWarning(ex, "The configured local assistant model is unavailable.");
+                    await AppendAuditSafeAsync(
+                        new AuditEventDto(
+                            EventId: Guid.NewGuid(),
+                            TimestampUtc: _timeProvider.GetUtcNow(),
+                            Category: "AI",
+                            Action: nameof(IpcCommandType.AskAssistant),
+                            Actor: clientContext.IdentityName,
+                            Target: "assistant-model",
+                            Succeeded: false,
+                            Details: ex.Message),
+                        cancellationToken).ConfigureAwait(false);
+                    return Failure(request.RequestId, IpcErrorCode.InternalError, ex.Message, _timeProvider.GetUtcNow());
+                }
 
                 await AppendAuditSafeAsync(
                     new AuditEventDto(

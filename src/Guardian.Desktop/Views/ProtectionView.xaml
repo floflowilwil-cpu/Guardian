@@ -7,6 +7,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,16">
@@ -54,7 +55,29 @@
             </Grid>
         </Border>
 
-        <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,14,0,0">
+        <!-- Politique du service : niveau d'autonomie et garde-fous (masquée sans données) -->
+        <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,14,0,0"
+                Visibility="{Binding HasPolicy, Converter={StaticResource BoolToVisibility}}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Width="40" Height="40" CornerRadius="20" Background="{DynamicResource CardAltBrush}" VerticalAlignment="Top">
+                    <TextBlock Text="&#xE72E;" Style="{StaticResource Glyph}" FontSize="18" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource AccentBrush}"/>
+                </Border>
+                <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                    <TextBlock Text="{Binding PolicyTitle}" FontWeight="SemiBold" FontSize="14"/>
+                    <TextBlock Text="{Binding PolicyDescription}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    <TextBlock Text="{Binding GuardrailText}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Foreground="{Binding GuardrailState, Converter={StaticResource StateToBrush}}"/>
+                    <TextBlock Text="{Binding PolicyStats}" Style="{StaticResource MutedText}" Margin="0,2,0,0"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,14,0,0">
             <StackPanel Orientation="Horizontal">
                 <TextBlock Text="&#xE946;" Style="{StaticResource Glyph}" Foreground="{DynamicResource AccentBrush}" Margin="0,0,10,0"/>
                 <TextBlock Text="{Binding Footer}" VerticalAlignment="Center" FontSize="13"/>

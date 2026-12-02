@@ -77,13 +77,18 @@ public class WindowsPrivilegeInspectorTests
     [Fact]
     public void GetEnvironmentInfo_OnWindows11Host_ShouldReportWindows11()
     {
-        if (!OperatingSystem.IsWindows() || Environment.OSVersion.Version.Build < 22000)
+        if (!OperatingSystem.IsWindows())
         {
             return;
         }
 
         var inspector = new WindowsPrivilegeInspector();
         var info = inspector.GetEnvironmentInfo();
+        if (info.WindowsEdition.Contains("Server", StringComparison.OrdinalIgnoreCase) ||
+            Environment.OSVersion.Version.Build < 22000)
+        {
+            return;
+        }
 
         Assert.True(info.IsWindows);
         Assert.Contains("Windows 11", info.WindowsEdition, StringComparison.OrdinalIgnoreCase);

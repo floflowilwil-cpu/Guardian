@@ -108,6 +108,9 @@ public sealed class GuardianServiceOptions
     /// </summary>
     public int IpcReadTimeoutSeconds { get; set; } = 10;
 
+    /// <summary>Délai maximal d'une génération de réponse par le modèle conversationnel local.</summary>
+    public int AssistantInferenceTimeoutSeconds { get; set; } = 300;
+
     /// <summary>
     /// Taille maximale autorisée d'un message IPC sérialisé en octets.
     /// </summary>

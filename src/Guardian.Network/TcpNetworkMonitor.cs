@@ -37,7 +37,6 @@ public sealed class TcpNetworkMonitor : INetworkMonitor
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Évite de démarrer plusieurs boucles de surveillance.
             if (_monitorTask is not null)
             {
                 return;
@@ -92,27 +91,25 @@ public sealed class TcpNetworkMonitor : INetworkMonitor
     /// Boucle de surveillance automatique.
     /// Une erreur ponctuelle ne doit pas arrêter définitivement le moniteur.
     /// </summary>
-   
-private async Task MonitorLoopAsync(CancellationToken cancellationToken)
-{
-    try
+    private async Task MonitorLoopAsync(CancellationToken cancellationToken)
     {
-        using var timer = new PeriodicTimer(MonitoringInterval);
-
-        // Première observation immédiate au démarrage.
-        await PollConnectionsSafelyAsync(cancellationToken);
-
-        while (await timer.WaitForNextTickAsync(cancellationToken))
+        try
         {
+            using var timer = new PeriodicTimer(MonitoringInterval);
+
+            // Première observation immédiate au démarrage.
             await PollConnectionsSafelyAsync(cancellationToken);
+
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await PollConnectionsSafelyAsync(cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Annulation attendue lors de l'arrêt du moniteur.
         }
     }
-    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-    {
-        // Annulation attendue lors de l'arrêt du moniteur.
-    }
-}
-
 
     private async Task PollConnectionsSafelyAsync(CancellationToken cancellationToken)
     {
@@ -171,7 +168,7 @@ private async Task MonitorLoopAsync(CancellationToken cancellationToken)
     }
 
     /// <summary>
-    /// Retourne les événements réseau les plus récents.
+    /// Retourne les événements réseau les plus récents, du plus récent au plus ancien.
     /// </summary>
     public Task<IReadOnlyList<NetworkEventDto>> GetRecentEventsAsync(
         int maxCount = 100,
@@ -183,6 +180,7 @@ private async Task MonitorLoopAsync(CancellationToken cancellationToken)
         {
             return Task.FromResult<IReadOnlyList<NetworkEventDto>>(
                 _recentEvents
+                    .Reverse()
                     .Take(Math.Clamp(maxCount, 0, MaximumRecentEvents))
                     .ToArray());
         }

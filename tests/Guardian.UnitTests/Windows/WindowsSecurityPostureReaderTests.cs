@@ -103,6 +103,30 @@ public class WindowsSecurityPostureReaderTests
         Assert.Null(posture.Defender.IsEnabled);
     }
 
+    [Fact]
+    public async Task ReadPostureAsync_WhenTbsServiceAbsentButTpmWmiReady_ShouldReportTpmEnabled()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var registry = new FakeRegistryAdapter();
+        registry.SetDword(RegistryHive.LocalMachine, @"SYSTEM\CurrentControlSet\Services\TPM\WMI", "TaskReadyForStorage", 1);
+        registry.SetString(RegistryHive.LocalMachine, @"SYSTEM\CurrentControlSet\Services\TPM\WMI", "TaskFirmwareVersion", "7.85.4555.0");
+
+        var reader = new WindowsSecurityPostureReader(
+            new FakePrivilegeInspector(isWindows: true),
+            registry,
+            new FakeServiceAdapter());
+
+        var posture = await reader.ReadPostureAsync();
+
+        Assert.True(posture.Tpm.IsEnabled);
+        Assert.Equal(FeatureAvailabilityStatus.Available, posture.Tpm.Availability);
+        Assert.Contains("7.85.4555.0", posture.Tpm.Summary, StringComparison.Ordinal);
+    }
+
     private sealed class FakePrivilegeInspector(bool isWindows) : IWindowsPrivilegeInspector
     {
         public WindowsEnvironmentInfo GetEnvironmentInfo() => new(
@@ -122,10 +146,15 @@ public class WindowsSecurityPostureReaderTests
     private sealed class FakeRegistryAdapter : IWindowsRegistryAdapter
     {
         private readonly Dictionary<(int Hive, string SubKey, string ValueName), int> _dwords = new();
+        private readonly Dictionary<(int Hive, string SubKey, string ValueName), string> _strings = new();
 
         [SupportedOSPlatform("windows")]
         public void SetDword(RegistryHive hive, string subKey, string valueName, int value)
             => _dwords[((int)hive, subKey.ToUpperInvariant(), valueName.ToUpperInvariant())] = value;
+
+        [SupportedOSPlatform("windows")]
+        public void SetString(RegistryHive hive, string subKey, string valueName, string value)
+            => _strings[((int)hive, subKey.ToUpperInvariant(), valueName.ToUpperInvariant())] = value;
 
         public RegistryReadResult<int> TryReadDword(RegistryHive hive, string subKeyPath, string valueName)
         {
@@ -149,7 +178,25 @@ public class WindowsSecurityPostureReaderTests
         }
 
         public RegistryReadResult<string> TryReadString(RegistryHive hive, string subKeyPath, string valueName)
-            => new(false, null, FeatureAvailabilityStatus.Available);
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return new RegistryReadResult<string>(false, null, FeatureAvailabilityStatus.Unavailable);
+            }
+
+            return TryReadStringWindows(hive, subKeyPath, valueName);
+        }
+
+        [SupportedOSPlatform("windows")]
+        private RegistryReadResult<string> TryReadStringWindows(RegistryHive hive, string subKeyPath, string valueName)
+        {
+            if (_strings.TryGetValue(((int)hive, subKeyPath.ToUpperInvariant(), valueName.ToUpperInvariant()), out var value))
+            {
+                return new RegistryReadResult<string>(true, value, FeatureAvailabilityStatus.Available);
+            }
+
+            return new RegistryReadResult<string>(false, null, FeatureAvailabilityStatus.Available);
+        }
 
         public (FeatureAvailabilityStatus Availability, IReadOnlyDictionary<string, string> Values, string? ErrorMessage) EnumerateValuePairs(RegistryHive hive, string subKeyPath)
             => (FeatureAvailabilityStatus.Available, new Dictionary<string, string>(), null);

@@ -1,3 +1,5 @@
+using Guardian.AI.Assistant;
+using Guardian.Contracts.AI;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Health;
 using Guardian.Service.Configuration;
@@ -23,6 +25,8 @@ public class GuardianServiceHostLifecycleTests
             ["GuardianService:DataDirectoryOverride"] = missingDataDir,
             ["GuardianService:IpcPipeName"] = $"Guardian.Test.Ipc.{Guid.NewGuid():N}"
         });
+        builder.Services.AddSingleton<ILocalAiAssistant>(sp =>
+            new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
         builder.Services.AddGuardianServiceCore(builder.Configuration);
 
         using var host = builder.Build();

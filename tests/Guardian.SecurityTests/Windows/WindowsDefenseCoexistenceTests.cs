@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Guardian.AI.Assistant;
+using Guardian.Contracts.AI;
 using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Ipc;
@@ -94,6 +96,8 @@ public class WindowsDefenseCoexistenceTests
                     Severity = SignalSeverity.Medium
                 }
             ]));
+            builder.Services.AddSingleton<ILocalAiAssistant>(sp =>
+                new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
             builder.Services.AddGuardianServiceCore(builder.Configuration);
             builder.Services.AddGuardianDataStorage();
 

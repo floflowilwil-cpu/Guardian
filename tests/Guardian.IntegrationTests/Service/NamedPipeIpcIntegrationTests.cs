@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Guardian.AI.Assistant;
+using Guardian.Contracts.AI;
 using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Data;
@@ -52,6 +54,8 @@ public class NamedPipeIpcIntegrationTests
                 ["GuardianService:ShutdownTimeoutSeconds"] = "5",
                 ["GuardianService:DataDirectoryOverride"] = missingDataDir
             });
+            builder.Services.AddSingleton<ILocalAiAssistant>(sp =>
+                new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
             builder.Services.AddGuardianServiceCore(builder.Configuration);
 
             using var host = builder.Build();
@@ -222,6 +226,8 @@ public class NamedPipeIpcIntegrationTests
                     Severity = SignalSeverity.High
                 }
             ]));
+            builder.Services.AddSingleton<ILocalAiAssistant>(sp =>
+                new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
             builder.Services.AddGuardianServiceCore(builder.Configuration);
             builder.Services.AddGuardianDataStorage();
 
@@ -385,6 +391,8 @@ public class NamedPipeIpcIntegrationTests
                     Severity = SignalSeverity.High
                 }
             ]));
+            builder.Services.AddSingleton<ILocalAiAssistant>(sp =>
+                new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
             builder.Services.AddGuardianServiceCore(builder.Configuration);
             builder.Services.AddGuardianDataStorage();
 

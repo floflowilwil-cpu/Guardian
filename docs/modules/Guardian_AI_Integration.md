@@ -8,12 +8,17 @@ Le service appelle `POST http://127.0.0.1:8080/v1/chat/completions`, l'API de ch
 
 ### Installation et démarrage Windows
 
-Dans PowerShell, installer llama.cpp et lancer le modèle GGUF instruct Q4_K_M de 4 milliards de paramètres (environ 2,5 Go) :
+Dans PowerShell, installer llama.cpp et télécharger le modèle GGUF instruct Q4_K_M de 4 milliards de paramètres (2 497 280 640 octets). Le téléchargement direct peut reprendre après une interruption :
 
 ```powershell
 winget install --id ggml.llamacpp --exact --source winget
+$modelDir = 'C:\GuardianData\LLM'
+New-Item -ItemType Directory -Path $modelDir -Force | Out-Null
+$modelPath = Join-Path $modelDir 'Qwen3-4B-Q4_K_M.gguf'
+curl.exe --fail --location --retry 8 --retry-all-errors --retry-delay 5 --progress-bar -C - --output $modelPath 'https://huggingface.co/ggml-org/Qwen3-4B-GGUF/resolve/2f3b082b1356a6123f7ed71e65aea340da25d53c/Qwen3-4B-Q4_K_M.gguf'
+if ($LASTEXITCODE -ne 0 -or (Get-Item $modelPath).Length -ne 2497280640) { throw 'Le modèle est incomplet; relancez curl avec les mêmes paramètres pour reprendre le téléchargement.' }
 $llamaPackage = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory | Where-Object Name -Like 'ggml.llamacpp*' | Select-Object -First 1
-& (Join-Path $llamaPackage.FullName 'llama-server.exe') --hf-repo ggml-org/Qwen3-4B-GGUF:Q4_K_M --host 127.0.0.1 --port 8080 --alias guardian-assistant -c 4096
+& (Join-Path $llamaPackage.FullName 'llama-server.exe') --model $modelPath --host 127.0.0.1 --port 8080 --alias guardian-assistant -c 4096
 ```
 
 Laisser cette fenêtre ouverte pendant l'utilisation. Vérifier l'API dans un second PowerShell :

@@ -18,9 +18,13 @@
     <ProjectReference Include="..\Guardian.Windows\Guardian.Windows.csproj" />
     <ProjectReference Include="..\Guardian.SystemMonitor\Guardian.SystemMonitor.csproj" />
     <ProjectReference Include="..\Guardian.Scanner\Guardian.Scanner.csproj" />
+    <ProjectReference Include="..\Guardian.Policy\Guardian.Policy.csproj" />
     <ProjectReference Include="..\Guardian.Signatures\Guardian.Signatures.csproj" />
     <ProjectReference Include="..\Guardian.Quarantine\Guardian.Quarantine.csproj" />
+    <ProjectReference Include="..\Guardian.Sandbox\Guardian.Sandbox.csproj" />
     <ProjectReference Include="..\Guardian.AI\Guardian.AI.csproj" />
+    <ProjectReference Include="..\Guardian.Network\Guardian.Network.csproj" />
+    <ProjectReference Include="..\Guardian.Updater\Guardian.Updater.csproj" />
   </ItemGroup>
 
 </Project>

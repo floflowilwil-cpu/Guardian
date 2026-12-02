@@ -1,0 +1,99 @@
+<UserControl x:Class="Guardian.Desktop.Views.SandboxView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:Guardian.Desktop.Infrastructure">
+    <StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+            <TextBlock Text="&#xE8B7;" Style="{StaticResource Glyph}" FontSize="28" Foreground="#2DD4BF"
+                       Margin="0,0,12,0" VerticalAlignment="Center"/>
+            <TextBlock Text="{loc:Loc 'Sandbox'}" Style="{StaticResource PageTitle}" Margin="0" VerticalAlignment="Center"/>
+        </StackPanel>
+
+        <!-- État de la sandbox -->
+        <Border Style="{StaticResource Card}">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE9D9;" Style="{StaticResource Glyph}" FontSize="16" Margin="0,0,9,0"
+                               Foreground="{Binding Tone, Converter={StaticResource StateToBrush}}"/>
+                    <TextBlock Text="{Binding StatusTitle}" FontWeight="SemiBold" VerticalAlignment="Center"
+                               Foreground="{Binding Tone, Converter={StaticResource StateToBrush}}"/>
+                </StackPanel>
+                <TextBlock Text="{Binding StatusMessage}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="{loc:Loc 'Le fichier n\'est jamais exécuté directement sur votre ordinateur.'}"
+                           Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Limites appliquées -->
+        <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+            <StackPanel>
+                <TextBlock Text="{loc:Loc 'Limites appliquées'}" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                <ItemsControl ItemsSource="{Binding Limits}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Margin="0,4">
+                                <TextBlock Text="{Binding Label}" Style="{StaticResource MutedText}"/>
+                                <TextBlock Text="{Binding Value}" HorizontalAlignment="Right"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+
+        <!-- Analyse d'un fichier -->
+        <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+            <StackPanel>
+                <TextBlock Text="{loc:Loc 'Analyser un fichier'}" FontWeight="SemiBold"/>
+                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                    <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc 'Choisir un fichier...'}"
+                            Command="{Binding PickFileCommand}" Margin="0,0,10,0"
+                            AutomationProperties.Name="Choisir un fichier à analyser"/>
+                    <Button Style="{StaticResource PrimaryButton}" Content="{loc:Loc 'Analyser dans la sandbox'}"
+                            Command="{Binding AnalyzeCommand}" AutomationProperties.Name="Lancer l'analyse sandbox"/>
+                </StackPanel>
+                <TextBlock Text="{Binding SelectedFileLabel}" Style="{StaticResource MutedText}" Margin="0,10,0,0"/>
+
+                <StackPanel Margin="0,14,0,0" Visibility="{Binding HasResult, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding ResultStatus}" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding ResultVerdict}" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding ResultSummary}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                    <ItemsControl ItemsSource="{Binding Observations}" Margin="0,8,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Margin="0,0,0,6" Padding="10,8" CornerRadius="8" Background="{DynamicResource CardAltBrush}">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Kind}" FontWeight="SemiBold"
+                                                   Foreground="{Binding Tone, Converter={StaticResource StateToBrush}}"/>
+                                        <TextBlock Text="{Binding Description}" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Analyse statique par IA (module EMBER v2) -->
+        <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE8BD;" Style="{StaticResource Glyph}" FontSize="16" Foreground="#A78BFA" Margin="0,0,9,0"/>
+                    <TextBlock Text="{loc:Loc 'Analyse statique par IA'}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock Text="{loc:Loc 'Le modèle examine la structure d\'un exécutable Windows sans l\'exécuter. Utilise le fichier choisi ci-dessus.'}"
+                           Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="{Binding AiStatus}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                <Button Style="{StaticResource PrimaryButton}" Content="{loc:Loc 'Analyser avec l\'IA'}"
+                        Command="{Binding AnalyzeAiCommand}" HorizontalAlignment="Left" Margin="0,12,0,0"
+                        AutomationProperties.Name="Lancer l'analyse statique par IA"/>
+                <StackPanel Margin="0,14,0,0" Visibility="{Binding HasAiResult, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding AiScoreText}" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding AiMessage}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding AiCaveat}" Style="{StaticResource MutedText}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

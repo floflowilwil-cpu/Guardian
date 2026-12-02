@@ -1,5 +1,17 @@
 namespace Guardian.Contracts.AI.Models;
 
+/// <summary>Transport-safe result returned by the EMBER v2 service endpoint.</summary>
+public sealed record EmberDetectionResult
+{
+    public required string Sha256 { get; init; }
+    public required string SchemaId { get; init; }
+    public required string ModelVersion { get; init; }
+    public required double RawMaliciousScore { get; init; }
+    public required bool IsCalibrated { get; init; }
+    public required string SignalKind { get; init; }
+    public required bool CanBlockAutomatically { get; init; }
+}
+
 /// <summary>
 /// Vecteur de caractéristiques normalisées extrait d'un fichier binaire ou script.
 /// </summary>
@@ -155,6 +167,7 @@ public sealed record ThreatGraphEdge
     public required string RelationType { get; init; }
     public required double Confidence { get; init; }
     public required DateTime TimestampUtc { get; init; }
+    public string? EvidenceKey { get; init; }
 }
 
 /// <summary>

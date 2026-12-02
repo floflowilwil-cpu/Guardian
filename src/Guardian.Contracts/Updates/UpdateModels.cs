@@ -80,7 +80,13 @@ public enum UpdateRejectionReason
     UntrustedSource = 5,
 
     /// <summary>Version incompatible avec la configuration installée.</summary>
-    IncompatibleVersion = 6
+    IncompatibleVersion = 6,
+
+    /// <summary>Manifeste expiré : sa date de fin de validité est dépassée.</summary>
+    ManifestExpired = 7,
+
+    /// <summary>Manifeste rejoué : son numéro de séquence est antérieur au dernier manifeste accepté.</summary>
+    ManifestReplayed = 8
 }
 
 /// <summary>

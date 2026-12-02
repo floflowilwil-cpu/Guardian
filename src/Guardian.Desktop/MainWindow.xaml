@@ -16,6 +16,20 @@
                       CornerRadius="0" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
 
+    <!-- Raccourcis clavier : Ctrl+1..9 = onglets, Ctrl+virgule = Paramètres -->
+    <Window.InputBindings>
+        <KeyBinding Key="D1" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="0"/>
+        <KeyBinding Key="D2" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="1"/>
+        <KeyBinding Key="D3" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="2"/>
+        <KeyBinding Key="D4" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="3"/>
+        <KeyBinding Key="D5" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="4"/>
+        <KeyBinding Key="D6" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="5"/>
+        <KeyBinding Key="D7" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="6"/>
+        <KeyBinding Key="D8" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="7"/>
+        <KeyBinding Key="D9" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="8"/>
+        <KeyBinding Key="OemComma" Modifiers="Ctrl" Command="{Binding NavigateByIndexCommand}" CommandParameter="-1"/>
+    </Window.InputBindings>
+
     <Window.Resources>
         <DataTemplate DataType="{x:Type vm:DashboardViewModel}"><views:DashboardView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:ScanViewModel}"><views:ScanView/></DataTemplate>
@@ -23,10 +37,14 @@
         <DataTemplate DataType="{x:Type vm:ThreatsViewModel}"><views:ThreatsView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:QuarantineViewModel}"><views:QuarantineView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:NetworkViewModel}"><views:NetworkView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:UpdatesViewModel}"><views:UpdatesView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:AssistantViewModel}"><views:AssistantView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:SettingsViewModel}"><views:SettingsView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:SystemViewModel}"><views:SystemView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:ReportsViewModel}"><views:ReportsView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:NotificationsViewModel}"><views:NotificationsView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SandboxViewModel}"><views:SandboxView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:TimelineViewModel}"><views:TimelineView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:PlaceholderViewModel}"><views:PlaceholderView/></DataTemplate>
 
         <!-- Boutons de la barre de titre : visibles et cliquables dans la zone "caption" -->
@@ -78,10 +96,10 @@
                            FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
-                <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimize" ToolTip="{loc:Loc 'Réduire'}"/>
+                <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimize" ToolTip="{loc:Loc 'Réduire'}" AutomationProperties.Name="Réduire"/>
                 <Button x:Name="MaxRestoreButton" Style="{StaticResource CaptionButton}" Content="&#xE922;"
-                        Click="OnMaximizeRestore" ToolTip="{loc:Loc 'Agrandir'}"/>
-                <Button Style="{StaticResource CloseCaptionButton}" Content="&#xE8BB;" Click="OnClose" ToolTip="{loc:Loc 'Fermer'}"/>
+                        Click="OnMaximizeRestore" ToolTip="{loc:Loc 'Agrandir'}" AutomationProperties.Name="Agrandir"/>
+                <Button Style="{StaticResource CloseCaptionButton}" Content="&#xE8BB;" Click="OnClose" ToolTip="{loc:Loc 'Fermer'}" AutomationProperties.Name="Fermer"/>
             </StackPanel>
         </Grid>
 
@@ -143,7 +161,7 @@
                         <ItemsControl ItemsSource="{Binding Items}" Margin="0,0,0,10">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Button Style="{StaticResource NavButton}"
+                                    <Button Style="{StaticResource NavButton}" AutomationProperties.Name="{Binding Title}"
                                             Command="{Binding DataContext.NavigateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                             CommandParameter="{Binding}">
                                         <Border x:Name="Row" CornerRadius="8" Padding="12,10"
@@ -153,6 +171,12 @@
                                                            Width="28" FontSize="17" Foreground="{Binding IconColor}"/>
                                                 <TextBlock x:Name="Label" Text="{Binding Title}" FontSize="13"
                                                            Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                                                <Border Background="#FF5368" CornerRadius="9" MinWidth="18" Height="18" Padding="5,0"
+                                                        Margin="8,0,0,0" VerticalAlignment="Center"
+                                                        Visibility="{Binding HasBadge, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="{Binding Badge}" FontSize="10" FontWeight="Bold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
                                             </StackPanel>
                                         </Border>
                                     </Button>

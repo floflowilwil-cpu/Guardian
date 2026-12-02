@@ -6,6 +6,7 @@ using Guardian.Contracts.Data;
 using Guardian.Contracts.Health;
 using Guardian.Contracts.Ipc;
 using Guardian.Contracts.Memory;
+using Guardian.Contracts.Policy;
 using Guardian.Contracts.Quarantine;
 using Guardian.Contracts.Scanning;
 using Guardian.Contracts.System;
@@ -98,13 +99,15 @@ public sealed class NamedPipeIpcClient
     /// <param name="scope">Portée d'analyse (<c>Quick</c>, <c>Full</c>, <c>Custom</c>).</param>
     /// <param name="customPath">Chemin cible si <paramref name="scope"/> vaut <see cref="ScanScope.Custom"/>.</param>
     /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <param name="excludedFolders">Liste optionnelle de dossiers exclus pour cette analyse.</param>
     /// <returns>Réponse IPC et statut initial d'analyse.</returns>
     public async Task<(IpcResponse Response, IpcScanStatusDto? Status)> StartScanAsync(
         ScanScope scope,
         string? customPath = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? excludedFolders = null)
     {
-        var payloadJson = JsonSerializer.Serialize(new IpcStartScanPayload(scope, customPath), JsonOptions);
+        var payloadJson = JsonSerializer.Serialize(new IpcStartScanPayload(scope, customPath, excludedFolders), JsonOptions);
         var response = await SendCommandAsync(IpcCommandType.StartScan, payloadJson, cancellationToken).ConfigureAwait(false);
         return (response, DeserializePayload<IpcScanStatusDto>(response));
     }
@@ -276,6 +279,17 @@ public sealed class NamedPipeIpcClient
         var payloadJson = query is not null ? JsonSerializer.Serialize(query, JsonOptions) : null;
         var response = await SendCommandAsync(IpcCommandType.GetAuditEvents, payloadJson, cancellationToken).ConfigureAwait(false);
         return DeserializePayload<PagedResult<AuditEventDto>>(response);
+    }
+
+    /// <summary>
+    /// Récupère l'instantané courant du moteur de politiques (autonomie, disjoncteur, compteurs).
+    /// </summary>
+    /// <param name="cancellationToken">Jeton d'annulation.</param>
+    /// <returns>Instantané de statut ou <see langword="null"/> en cas d'échec.</returns>
+    public async Task<PolicyStatusSnapshot?> GetPolicyStatusAsync(CancellationToken cancellationToken = default)
+    {
+        var response = await SendCommandAsync(IpcCommandType.GetPolicyStatus, null, cancellationToken).ConfigureAwait(false);
+        return DeserializePayload<PolicyStatusSnapshot>(response);
     }
 
     private Task<IpcResponse> SendCommandAsync(

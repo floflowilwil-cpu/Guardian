@@ -10,6 +10,16 @@ namespace Guardian.AI.Correlation;
 /// </summary>
 public sealed class ThreatCorrelator : ISignalCorrelator
 {
+    private static readonly string[] StrongEvidenceKeys =
+    [
+        "ProcessId", "ParentProcessId", "ProcessGuid", "Sha256", "FileHash"
+    ];
+
+    private static readonly string[] CorrelationEvidenceKeys =
+    [
+        "CorrelationId", "IncidentId", "RemoteEndpoint", "Endpoint"
+    ];
+
     /// <inheritdoc />
     public Task<ThreatGraph> CorrelateSignalsAsync(
         IEnumerable<SecuritySignal> signals, 
@@ -80,28 +90,65 @@ public sealed class ThreatCorrelator : ISignalCorrelator
             }
         }
 
-        // Établir les relations causales entre nœuds consécutifs ou corrélés
+        // Use explicit identifiers for semantic relations; otherwise preserve sequence as a
+        // clearly low-confidence observation, never as a causal claim.
         var nodeList = nodesDict.Values.ToList();
-        for (int i = 0; i < signalList.Count - 1; i++)
+        var edgeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < signalList.Count; i++)
         {
-            var s1 = signalList[i];
-            var s2 = signalList[i + 1];
-
-            string srcId = $"{s1.Source}_{s1.EntityId}".ToLowerInvariant();
-            string tgtId = $"{s2.Source}_{s2.EntityId}".ToLowerInvariant();
-
-            if (srcId != tgtId)
+            for (int j = i + 1; j < signalList.Count; j++)
             {
-                string relation = DetermineRelation(s1.Source, s2.Source);
+                var earlier = signalList[i];
+                var later = signalList[j];
+                if (later.TimestampUtc - earlier.TimestampUtc > TimeSpan.FromHours(1))
+                {
+                    break;
+                }
+
+                if (!TryFindSharedEvidence(earlier, later, out var evidenceKey, out var confidence))
+                {
+                    continue;
+                }
+
+                var sourceId = $"{earlier.Source}_{earlier.EntityId}".ToLowerInvariant();
+                var targetId = $"{later.Source}_{later.EntityId}".ToLowerInvariant();
+                if (sourceId == targetId || !edgeKeys.Add($"{sourceId}->{targetId}"))
+                {
+                    continue;
+                }
+
                 edges.Add(new ThreatGraphEdge
                 {
-                    SourceNodeId = srcId,
-                    TargetNodeId = tgtId,
-                    RelationType = relation,
-                    Confidence = 0.85,
-                    TimestampUtc = s2.TimestampUtc
+                    SourceNodeId = sourceId,
+                    TargetNodeId = targetId,
+                    RelationType = DescribeEvidenceRelation(evidenceKey),
+                    Confidence = confidence,
+                    TimestampUtc = later.TimestampUtc,
+                    EvidenceKey = evidenceKey
                 });
             }
+        }
+
+        for (int i = 0; i < signalList.Count - 1; i++)
+        {
+            var earlier = signalList[i];
+            var later = signalList[i + 1];
+            var sourceId = $"{earlier.Source}_{earlier.EntityId}".ToLowerInvariant();
+            var targetId = $"{later.Source}_{later.EntityId}".ToLowerInvariant();
+            if (sourceId == targetId || !edgeKeys.Add($"{sourceId}->{targetId}"))
+            {
+                continue;
+            }
+
+            edges.Add(new ThreatGraphEdge
+            {
+                SourceNodeId = sourceId,
+                TargetNodeId = targetId,
+                RelationType = "ObservedEarlierThan",
+                Confidence = 0.2,
+                TimestampUtc = later.TimestampUtc,
+                EvidenceKey = "TimestampOrder"
+            });
         }
 
         string incidentId = $"INC-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6]}";
@@ -167,16 +214,61 @@ public sealed class ThreatCorrelator : ISignalCorrelator
         );
     }
 
-    private static string DetermineRelation(SignalSource from, SignalSource to)
+    private static bool TryFindSharedEvidence(
+        SecuritySignal first,
+        SecuritySignal second,
+        out string evidenceKey,
+        out double confidence)
     {
-        return (from, to) switch
+        if (first.Source != second.Source &&
+            string.Equals(first.EntityId, second.EntityId, StringComparison.OrdinalIgnoreCase))
         {
-            (SignalSource.File, SignalSource.Process) => "SpawnsProcess",
-            (SignalSource.Process, SignalSource.File) => "DropsFile",
-            (SignalSource.Process, SignalSource.Registry) => "ModifiesRegistryKey",
-            (SignalSource.Process, SignalSource.Network) => "EstablishesOutboundConnection",
-            (SignalSource.Process, SignalSource.Memory) => "InjectsPayloadIntoProcess",
-            (SignalSource.Network, SignalSource.File) => "DownloadsPayload",
+            evidenceKey = "EntityId";
+            confidence = 0.95;
+            return true;
+        }
+
+        foreach (var key in StrongEvidenceKeys)
+        {
+            if (HasSameMetadataValue(first, second, key))
+            {
+                evidenceKey = key;
+                confidence = 0.9;
+                return true;
+            }
+        }
+
+        foreach (var key in CorrelationEvidenceKeys)
+        {
+            if (HasSameMetadataValue(first, second, key))
+            {
+                evidenceKey = key;
+                confidence = key is "CorrelationId" or "IncidentId" ? 0.7 : 0.75;
+                return true;
+            }
+        }
+
+        evidenceKey = string.Empty;
+        confidence = 0;
+        return false;
+    }
+
+    private static bool HasSameMetadataValue(SecuritySignal first, SecuritySignal second, string key) =>
+        first.Metadata.TryGetValue(key, out var firstValue) &&
+        second.Metadata.TryGetValue(key, out var secondValue) &&
+        !string.IsNullOrWhiteSpace(firstValue) &&
+        string.Equals(firstValue.Trim(), secondValue?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static string DescribeEvidenceRelation(string evidenceKey)
+    {
+        return evidenceKey switch
+        {
+            "EntityId" => "SameEntity",
+            "ProcessId" or "ProcessGuid" => "AssociatedWithSameProcess",
+            "ParentProcessId" => "RelatedByParentProcess",
+            "Sha256" or "FileHash" => "SameFileHash",
+            "RemoteEndpoint" or "Endpoint" => "SharesRemoteEndpoint",
+            "CorrelationId" or "IncidentId" => "CorrelatedWith",
             _ => "CorrelatedWith"
         };
     }

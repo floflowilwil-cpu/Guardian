@@ -29,7 +29,7 @@ namespace Guardian.Desktop.Services;
 public sealed class IpcGuardianClient : IGuardianClient
 {
     private const int MaxAssistantQueryLength = 4000;
-    private static readonly TimeSpan AssistantRequestTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan AssistantRequestTimeout = TimeSpan.FromMinutes(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IGuardianClient _fallback;
@@ -381,7 +381,9 @@ public sealed class IpcGuardianClient : IGuardianClient
 
             if (!response.Success || string.IsNullOrWhiteSpace(response.PayloadJson))
             {
-                return Loc.T("L'assistant local n'est pas disponible pour le moment.");
+                return string.IsNullOrWhiteSpace(response.ErrorMessage)
+                    ? Loc.T("L'assistant local n'est pas disponible pour le moment.")
+                    : response.ErrorMessage;
             }
 
             var answer = JsonSerializer.Deserialize<AssistantResponseDto>(response.PayloadJson, JsonOptions);

@@ -93,6 +93,11 @@ public sealed class GuardianServiceOptionsValidator : IValidateOptions<GuardianS
             errors.Add("IpcReadTimeoutSeconds must be between 1 and 60 seconds.");
         }
 
+        if (options.AssistantInferenceTimeoutSeconds is < 30 or > 600)
+        {
+            errors.Add("AssistantInferenceTimeoutSeconds must be between 30 and 600 seconds.");
+        }
+
         if (options.IpcMaxMessageBytes is < 1024 or > 1_048_576)
         {
             errors.Add("IpcMaxMessageBytes must be between 1024 and 1048576 bytes.");

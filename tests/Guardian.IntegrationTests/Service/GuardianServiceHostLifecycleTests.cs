@@ -6,7 +6,6 @@ using Guardian.Service.Configuration;
 using Guardian.Service.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace Guardian.IntegrationTests.Service;
@@ -26,8 +25,9 @@ public class GuardianServiceHostLifecycleTests
             ["GuardianService:DataDirectoryOverride"] = missingDataDir,
             ["GuardianService:IpcPipeName"] = $"Guardian.Test.Ipc.{Guid.NewGuid():N}"
         });
+        builder.Services.AddSingleton<ILocalAiAssistant>(sp =>
+            new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
         builder.Services.AddGuardianServiceCore(builder.Configuration);
-        builder.Services.Replace(ServiceDescriptor.Singleton<ILocalAiAssistant>(new LocalAssistantService()));
 
         using var host = builder.Build();
         var healthService = host.Services.GetRequiredService<IGuardianHealthService>();

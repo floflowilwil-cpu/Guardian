@@ -360,11 +360,57 @@ public sealed class WindowsSecurityPostureReader : IWindowsSecurityPostureReader
         var tbsService = await _serviceAdapter.GetServiceByNameAsync("TBS", cancellationToken).ConfigureAwait(false);
         if (tbsService is null)
         {
+            const string tpmWmiSubKey = @"SYSTEM\CurrentControlSet\Services\TPM\WMI";
+            const string tpmEnumSubKey = @"SYSTEM\CurrentControlSet\Services\TPM\Enum";
+
+            var readyForStorage = _registryAdapter.TryReadDword(RegistryHive.LocalMachine, tpmWmiSubKey, "TaskReadyForStorage");
+            var readyForAttestation = _registryAdapter.TryReadDword(RegistryHive.LocalMachine, tpmWmiSubKey, "TaskReadyForAttestation");
+            var tpmBacked = _registryAdapter.TryReadDword(RegistryHive.LocalMachine, tpmWmiSubKey, "TpmBackedDeviceID");
+            var enumCount = _registryAdapter.TryReadDword(RegistryHive.LocalMachine, tpmEnumSubKey, "Count");
+            var firmwareVersion = _registryAdapter.TryReadString(RegistryHive.LocalMachine, tpmWmiSubKey, "TaskFirmwareVersion");
+
+            if ((readyForStorage.Found && readyForStorage.Value == 1) ||
+                (readyForAttestation.Found && readyForAttestation.Value == 1) ||
+                (tpmBacked.Found && tpmBacked.Value == 1))
+            {
+                var summary = firmwareVersion.Found && !string.IsNullOrWhiteSpace(firmwareVersion.Value)
+                    ? $"TPM device is active and ready (firmware {firmwareVersion.Value})."
+                    : "TPM device is active and ready (Windows TPM WMI state).";
+
+                return new SecurityControlStatusDto(
+                    ControlName: "TPM",
+                    IsEnabled: true,
+                    Availability: FeatureAvailabilityStatus.Available,
+                    Summary: summary);
+            }
+
+            if (enumCount.Found && enumCount.Value > 0)
+            {
+                return new SecurityControlStatusDto(
+                    ControlName: "TPM",
+                    IsEnabled: true,
+                    Availability: FeatureAvailabilityStatus.Degraded,
+                    Summary: "TPM hardware device is enumerated, but readiness flags were not confirmed.");
+            }
+
+            if (readyForStorage.Availability == FeatureAvailabilityStatus.RequiresElevation ||
+                readyForAttestation.Availability == FeatureAvailabilityStatus.RequiresElevation ||
+                tpmBacked.Availability == FeatureAvailabilityStatus.RequiresElevation ||
+                enumCount.Availability == FeatureAvailabilityStatus.RequiresElevation)
+            {
+                return new SecurityControlStatusDto(
+                    ControlName: "TPM",
+                    IsEnabled: null,
+                    Availability: FeatureAvailabilityStatus.RequiresElevation,
+                    Summary: "TPM registry status requires elevated permissions to inspect.",
+                    RequiredPrivilege: "Administrator");
+            }
+
             return new SecurityControlStatusDto(
                 ControlName: "TPM",
                 IsEnabled: null,
                 Availability: FeatureAvailabilityStatus.Unavailable,
-                Summary: "TPM Base Services (TBS) service was not detected.");
+                Summary: "TPM Base Services (TBS) service and TPM device state were not detected.");
         }
 
         if (tbsService.State == WindowsServiceState.Running)

@@ -102,6 +102,10 @@ public sealed class IpcGuardianClient : IGuardianClient
 
         var scanStatus = await TrySendOptionalAsync<IpcScanStatusDto>(IpcCommandType.GetScanStatus, null, ct).ConfigureAwait(false);
         var posture = await TrySendOptionalAsync<WindowsSecurityPostureDto>(IpcCommandType.GetSecurityPosture, null, ct).ConfigureAwait(false);
+        var policy = await TrySendOptionalAsync<Guardian.Contracts.Policy.PolicyStatusSnapshot>(
+            IpcCommandType.GetPolicyStatus,
+            null,
+            ct).ConfigureAwait(false);
         var recentEvents = await TrySendOptionalAsync<IReadOnlyList<SystemSecurityEventDto>>(
             IpcCommandType.GetRecentSystemEvents,
             JsonSerializer.Serialize(50, JsonOptions),
@@ -194,8 +198,21 @@ public sealed class IpcGuardianClient : IGuardianClient
             SuspiciousConnections: 0,
             Destinations: BuildDestinations(connections),
             LastCheck: lastCheck,
-            SystemInfo: BuildSystemOverview(posture, recentEvents));
+            SystemInfo: BuildSystemOverview(posture, recentEvents),
+            PolicyInfo: policy is null ? null : MapPolicy(policy));
     }
+
+    private static PolicyOverview MapPolicy(Guardian.Contracts.Policy.PolicyStatusSnapshot p) =>
+        new(
+            p.PolicyVersion,
+            (int)p.DefaultAutonomyLevel,
+            p.TotalEvaluations,
+            p.DeniedCount,
+            p.RateLimitedCount,
+            p.CircuitBreakerOpen,
+            p.ActionsInCurrentWindow,
+            p.MaxActionsPerWindow,
+            p.WindowSeconds);
 
     /// <inheritdoc />
     public async Task<bool> StartScanAsync(

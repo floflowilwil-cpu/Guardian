@@ -239,6 +239,18 @@ public sealed record SystemOverview(
     IReadOnlyList<string> Recommendations,
     IReadOnlyList<SystemEventRow> Events);
 
+/// <summary>État du moteur de politique du service (niveau d'autonomie L0 à L3 et garde-fous), en lecture seule.</summary>
+public sealed record PolicyOverview(
+    string Version,
+    int AutonomyLevel,
+    long Evaluations,
+    long Denied,
+    long RateLimited,
+    bool CircuitBreakerOpen,
+    int ActionsInWindow,
+    int MaxActionsPerWindow,
+    int WindowSeconds);
+
 /// <summary>Vue instantanée de l'état de Guardian, fournie par le service via IPC.</summary>
 public sealed record GuardianSnapshot(
     ProtectionState State,
@@ -254,7 +266,8 @@ public sealed record GuardianSnapshot(
     int SuspiciousConnections,
     IReadOnlyList<NetworkDestination> Destinations,
     DateTime? LastCheck,
-    SystemOverview? SystemInfo = null)
+    SystemOverview? SystemInfo = null,
+    PolicyOverview? PolicyInfo = null)
 {
     /// <summary>Snapshot utilisé tant que le service ne répond pas : aucune protection n'est affichée.</summary>
     public static GuardianSnapshot Unknown { get; } = new(

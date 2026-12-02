@@ -26,7 +26,6 @@ using Guardian.Windows.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace Guardian.SecurityTests.Windows;
@@ -97,9 +96,9 @@ public class WindowsDefenseCoexistenceTests
                     Severity = SignalSeverity.Medium
                 }
             ]));
+            builder.Services.AddSingleton<ILocalAiAssistant>(sp =>
+                new LocalAssistantService(sp.GetRequiredService<IAiSecurityGuard>()));
             builder.Services.AddGuardianServiceCore(builder.Configuration);
-            // Exercise the IPC security path without requiring a real OpenAI key in CI.
-            builder.Services.Replace(ServiceDescriptor.Singleton<ILocalAiAssistant>(new LocalAssistantService()));
             builder.Services.AddGuardianDataStorage();
 
             using var host = builder.Build();

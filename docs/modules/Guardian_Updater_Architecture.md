@@ -3,7 +3,7 @@
 **Module :** `Guardian.Updater`
 **Responsable :** Développeur 5 (Ange)
 **Relecture supplémentaire :** obligatoire (module sensible)
-**État :** temps 1 (noyau de vérification hors ligne). Le téléchargement, l'installation et le retour arrière sont le temps 2.
+**État :** temps 1 (noyau de vérification hors ligne) temps 2a (stockage versionné, installation atomique, retour arrière) et source GitHub Releases. Restent le service `IUpdateService`, la mémorisation de la séquence, l'outil de publication et l'IPC.
 
 ## 1. Objectif et modèle de menace
 
@@ -55,11 +55,49 @@ Ensuite :
 - Rotation : publier la nouvelle clé publique dans une version de Guardian, signer avec l'ancienne puis la nouvelle pendant la transition, révoquer l'ancienne (`IsRevoked`).
 - Un jeu de clés vide, en double, non P-256 ou invalide est refusé au démarrage du vérificateur.
 
-## 5. Reste à faire (temps 2)
+## 5. Installation et retour arrière (temps 2a)
 
-- Choix de l'hébergement des manifestes (décision d'équipe) et source HTTPS (hôtes approuvés, tailles bornées).
-- Téléchargement atomique (fichier temporaire, vérification, remplacement), conservation de la version précédente, retour arrière.
+**Magasin** (`ComponentStore`) : `{racine}/{Famille}/{Nom}/versions/{version}/{fichier}` et un pointeur `current.json`.
+Le pointeur est remplacé par écriture d'un fichier temporaire puis substitution : il est toujours entier, même en cas de coupure.
+Seules la version active et la précédente sont conservées.
+
+**Installation** (`UpdateInstaller`), pour un composant d'un manifeste déjà authentifié :
+1. Anti-downgrade (version plus ancienne refusée ; version identique = déjà à jour).
+2. Téléchargement borné par la taille déclarée dans un dossier de transit.
+3. Dépôt dans le dossier de version, puis **vérification taille + SHA-256 sur l'emplacement définitif** (pas de fenêtre entre contrôle et utilisation).
+4. Bascule atomique du pointeur actif, puis purge des anciennes versions.
+
+En cas d'échec à n'importe quelle étape, la version active reste inchangée et les fichiers partiels sont supprimés.
+Une activation directe vers une version plus ancienne est aussi refusée par le magasin ; seul le **retour arrière** (un cran) y est autorisé.
+
+Les mises à jour du composant `Application` ne sont pas appliquées par le service : elles sont confiées à l'installateur (le service ne remplace pas ses propres binaires).
+
+**Source** (`IUpdateSource`) : le contenu fourni n'est jamais fiable avant vérification. `FileSystemUpdateSource` lit un dossier local
+(publication hors ligne, tests) et refuse tout nom de fichier qui sortirait du dossier.
+
+## 6. Hébergement : GitHub Releases (décision de l'équipe)
+
+Chaque publication est une release GitHub contenant : `manifest.json`, `manifest.sig.json` et les fichiers des composants.
+`HttpUpdateSource` lit `https://github.com/{propriétaire}/{dépôt}/releases/latest/download/{fichier}` (ou `.../releases/download/{tag}/{fichier}`),
+sans passer par l'API GitHub (pas de limite de requêtes anonymes à 60 par heure).
+
+**GitHub est un simple transport, non fiable.** Même un compte GitHub compromis ne peut pas faire installer un fichier :
+il faudrait aussi la clé privée de signature. Garde-fous ajoutés quand même :
+
+- HTTPS uniquement, port par défaut, aucun identifiant dans l'adresse.
+- Serveurs autorisés (revérifiés à **chaque** redirection) : `github.com`, `release-assets.githubusercontent.com`
+  et les anciens noms `objects.githubusercontent.com`, `github-releases.githubusercontent.com` (GitHub a déjà changé ce nom).
+- Redirections suivies à la main, au plus 5 ; client HTTP sans cookies ni décompression automatique (`CreateHttpClient`).
+- Taille annoncée comparée à la taille déclarée dans le manifeste ; le téléchargement est de toute façon borné par l'installateur.
+- Les adresses de redirection portent des identifiants temporaires : jamais journalisées (seul le chemin l'est).
+- **Aucun jeton dans l'application** : le dépôt de publication doit donc être **public** (ou un dépôt de publication dédié, distinct du code source).
+
+Limites connues :
+- Si une nouvelle release paraît entre le manifeste et un composant, l'empreinte ne correspond plus : échec propre, nouvelle tentative possible.
+- Une indisponibilité de GitHub (des pannes de téléchargement de releases ont déjà été signalées) est un échec technique (`Failed`), jamais un rejet de sécurité ; le service réessaiera plus tard.
+
+## 7. Reste à faire
+
 - Mémorisation du dernier numéro de séquence accepté et de l'historique (`Settings`, `UpdateHistory`).
-- Implémentation de `IUpdateService`, journal d'audit et commandes IPC (avec Développeur 4).
-- Outil de signature côté publication (hors du dépôt applicatif ; clé privée hors Git).
-- Mises à jour de l'application elle-même : vérifiées puis confiées à l'installateur, jamais remplacées par le service en cours d'exécution.
+- Implémentation de `IUpdateService` (contrôle, installation, historique), journal d'audit et commandes IPC (avec Développeur 4).
+- Outil de signature et de publication (workflow GitHub Actions ; clé privée dans les secrets, jamais dans Git).

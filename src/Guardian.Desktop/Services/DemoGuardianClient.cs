@@ -43,7 +43,8 @@ public sealed class DemoGuardianClient : IGuardianClient
                 new NetworkDestination(Loc.T("Autres"), 24, false),
             ],
             DateTime.Now,
-            BuildSystemOverview()));
+            BuildSystemOverview(),
+            new PolicyOverview("demo", 1, 12, 3, 0, false, 0, 10, 60)));
 
     /// <summary>Exemple de posture Windows pour prévisualiser l'écran Système.</summary>
     private static SystemOverview BuildSystemOverview()

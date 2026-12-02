@@ -104,6 +104,15 @@ public sealed class WindowsPrivilegeInspector : IWindowsPrivilegeInspector
                 ?? currentVersion.GetValue("CurrentBuild") as string
                 ?? fallbackBuild;
 
+            // Windows 11 continues to expose "Windows 10" in the compatibility ProductName registry value.
+            if (int.TryParse(build, NumberStyles.Integer, CultureInfo.InvariantCulture, out var buildNumber) &&
+                buildNumber >= 22000 &&
+                !string.IsNullOrWhiteSpace(productName) &&
+                productName.StartsWith("Windows 10", StringComparison.OrdinalIgnoreCase))
+            {
+                productName = "Windows 11" + productName["Windows 10".Length..];
+            }
+
             string edition;
             if (!string.IsNullOrWhiteSpace(productName) && !string.IsNullOrWhiteSpace(editionId))
             {

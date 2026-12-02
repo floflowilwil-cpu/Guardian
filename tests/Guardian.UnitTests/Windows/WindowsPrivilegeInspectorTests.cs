@@ -5,6 +5,19 @@ namespace Guardian.UnitTests.Windows;
 public class WindowsPrivilegeInspectorTests
 {
     [Fact]
+    public void GetEnvironmentInfo_OnWindows11Host_ShouldReportWindows11()
+    {
+        if (!OperatingSystem.IsWindows() || Environment.OSVersion.Version.Build < 22000)
+        {
+            return;
+        }
+
+        var info = new WindowsPrivilegeInspector().GetEnvironmentInfo();
+
+        Assert.Contains("Windows 11", info.WindowsEdition, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void GetStandardPaths_WithCustomRoots_ShouldMatchSpecificationSection13_1Layout()
     {
         var inspector = new WindowsPrivilegeInspector();

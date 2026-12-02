@@ -1,9 +1,12 @@
+using Guardian.AI.Assistant;
+using Guardian.Contracts.AI;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Health;
 using Guardian.Service.Configuration;
 using Guardian.Service.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace Guardian.IntegrationTests.Service;
@@ -24,6 +27,7 @@ public class GuardianServiceHostLifecycleTests
             ["GuardianService:IpcPipeName"] = $"Guardian.Test.Ipc.{Guid.NewGuid():N}"
         });
         builder.Services.AddGuardianServiceCore(builder.Configuration);
+        builder.Services.Replace(ServiceDescriptor.Singleton<ILocalAiAssistant>(new LocalAssistantService()));
 
         using var host = builder.Build();
         var healthService = host.Services.GetRequiredService<IGuardianHealthService>();

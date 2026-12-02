@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Guardian.AI.Assistant;
+using Guardian.Contracts.AI;
 using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Data;
@@ -20,6 +22,7 @@ using Guardian.Windows.Environment;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -53,6 +56,8 @@ public class NamedPipeIpcIntegrationTests
                 ["GuardianService:DataDirectoryOverride"] = missingDataDir
             });
             builder.Services.AddGuardianServiceCore(builder.Configuration);
+            // This integration test covers IPC and orchestration; keep it independent of API credentials/network.
+            builder.Services.Replace(ServiceDescriptor.Singleton<ILocalAiAssistant>(new LocalAssistantService()));
 
             using var host = builder.Build();
             await host.StartAsync();

@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Guardian.AI.Assistant;
+using Guardian.Contracts.AI;
 using Guardian.Contracts.AI.Models;
 using Guardian.Contracts.Common;
 using Guardian.Contracts.Ipc;
@@ -24,6 +26,7 @@ using Guardian.Windows.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace Guardian.SecurityTests.Windows;
@@ -95,6 +98,8 @@ public class WindowsDefenseCoexistenceTests
                 }
             ]));
             builder.Services.AddGuardianServiceCore(builder.Configuration);
+            // Exercise the IPC security path without requiring a real OpenAI key in CI.
+            builder.Services.Replace(ServiceDescriptor.Singleton<ILocalAiAssistant>(new LocalAssistantService()));
             builder.Services.AddGuardianDataStorage();
 
             using var host = builder.Build();

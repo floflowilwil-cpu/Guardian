@@ -91,6 +91,7 @@ public sealed class MainViewModel : ObservableObject
             new("Quarantaine", "\uE72E", "#FB923C", new QuarantineViewModel(client)),
             new("Sandbox", "\uE8B7", "#2DD4BF", new SandboxViewModel(new UnavailableSandboxOrchestrator(new RegistryHyperVDetector()), new EmberStaticAiAnalyzer())),
             new("Réseau", "\uE774", "#22D3EE", new NetworkViewModel()),
+            new("Mises à jour", "\uE895", "#38BDF8", new UpdatesViewModel(client)),
             new("Système", "\uE770", "#60A5FA", new SystemViewModel()),
             new("Rapports", "\uE9D9", "#F472B6", new ReportsViewModel(ScanHistoryStore.Default, () => Navigate(ScanPage))),
             new("Chronologie", "\uE81C", "#818CF8", new TimelineViewModel(client, ScanHistoryStore.Default, notifications)),

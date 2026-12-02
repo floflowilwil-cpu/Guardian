@@ -28,4 +28,25 @@ public sealed record TrustedUpdateKey(
         ArgumentNullException.ThrowIfNull(key);
         return new TrustedUpdateKey(keyId, key.ExportSubjectPublicKeyInfo());
     }
+
+    /// <summary>
+    /// Crée une clé de confiance à partir d'un PEM ECDSA public.
+    /// </summary>
+    /// <param name="keyId">Identifiant stable de la clé.</param>
+    /// <param name="publicKeyPem">Clé publique PEM, jamais une clé privée.</param>
+    /// <returns>Clé publique encodée en SubjectPublicKeyInfo.</returns>
+    public static TrustedUpdateKey FromPublicKeyPem(string keyId, string publicKeyPem)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(keyId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(publicKeyPem);
+
+        using var ecdsa = ECDsa.Create();
+        ecdsa.ImportFromPem(publicKeyPem);
+        if (ecdsa.KeySize != 256)
+        {
+            throw new ArgumentException("Trusted update keys must use ECDSA P-256.", nameof(publicKeyPem));
+        }
+
+        return FromPublicKey(keyId, ecdsa);
+    }
 }

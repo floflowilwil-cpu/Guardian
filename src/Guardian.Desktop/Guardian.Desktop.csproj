@@ -13,7 +13,6 @@
     <ProjectReference Include="..\Guardian.Contracts\Guardian.Contracts.csproj" />
     <ProjectReference Include="..\Guardian.Core\Guardian.Core.csproj" />
     <ProjectReference Include="..\Guardian.Scanner\Guardian.Scanner.csproj" />
-    <ProjectReference Include="..\Guardian.Quarantine\Guardian.Quarantine.csproj" />
     <ProjectReference Include="..\Guardian.Sandbox\Guardian.Sandbox.csproj" />
     <ProjectReference Include="..\Guardian.Signatures\Guardian.Signatures.csproj" />
     <ProjectReference Include="..\Guardian.AI\Guardian.AI.csproj" />

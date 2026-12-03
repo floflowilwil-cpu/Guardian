@@ -5,7 +5,7 @@
 
   <ItemGroup>
     <!-- Données -->
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <!-- Correctif de sécurité : SQLite natif >= 3.50.2. -->
     <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.50.3" />
 
